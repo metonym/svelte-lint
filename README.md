@@ -38,6 +38,14 @@ error: Use a for...of loop instead of forEach.  no-restricted-syntax
 Linted 1 file [61.07ms]
 ```
 
+**`--watch` lints each save again, and Ctrl-C says what the last
+run found.**
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/metonym/svelte-lint/master/.github/assets/watch-dark.svg">
+  <img alt="svelte-lint --watch on a two-component project: it reports a button with no type in src/Counter.svelte, the component is fixed and saved, and it reports no problems in 2 files; Ctrl-C ends it with Stopped watching · no problems in 2 files" src="https://raw.githubusercontent.com/metonym/svelte-lint/master/.github/assets/watch-light.svg">
+</picture>
+
 It needs a Bun with `bun lint`: 1.4.5, or a canary build until it ships.
 
 ## Why
@@ -97,7 +105,7 @@ svelte-lint --watch              # again on each save
 | `--color`, `--no-color` | Force color on or off                                                                                                                                                                                                                                      |
 
 It exits 1 on an error, or on more warnings than `--max-warnings`,
-and 2 on a bad option.
+2 on a bad option, and 130 when Ctrl-C stops `--watch`.
 The project is the nearest folder with a `bunfig.toml`,
 from the current one up, as `bun lint` finds its config.
 Its components are the `.svelte` files git tracks or would add,

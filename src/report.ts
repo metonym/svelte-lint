@@ -49,13 +49,21 @@ export function defaultFormat(
 ): { format: string; agentVariable?: string } {
   const chosen = env.SVELTE_LINT_FORMAT;
   if (chosen !== undefined && chosen !== "") return { format: chosen };
-  const agentVariable = AGENT_ENV.find((name) => {
-    const value = env[name];
-    return value !== undefined && value !== "" && value !== "0";
-  });
+  const agentVariable = agentVariableOf(env);
   return agentVariable
     ? { format: "agent", agentVariable }
     : { format: "pretty" };
+}
+
+// A coding agent reads the output whatever the format, so this decides
+// color and redraws too, not only the default format.
+export function agentVariableOf(
+  env: Record<string, string | undefined>,
+): string | undefined {
+  return AGENT_ENV.find((name) => {
+    const value = env[name];
+    return value !== undefined && value !== "" && value !== "0";
+  });
 }
 
 /**

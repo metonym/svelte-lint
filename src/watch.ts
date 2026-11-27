@@ -119,8 +119,6 @@ export async function watchComponents(
     emit("done", changed, started, reason);
   };
 
-  await run([...files], "start");
-
   let pending = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> = Promise.resolve();
@@ -170,6 +168,17 @@ export async function watchComponents(
     clearTimeout(timer);
     timer = setTimeout(flush, DEBOUNCE_MS);
   });
+
+  // Watching starts before the first run, so a save while it runs, or
+  // the moment its result shows, is linted after it.
+  running = run([...files], "start");
+  try {
+    await running;
+  } catch (error) {
+    clearTimeout(timer);
+    watcher.close();
+    throw error;
+  }
 
   return {
     close: () => {
