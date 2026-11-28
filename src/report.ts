@@ -1,4 +1,5 @@
 import { type Diagnostic, lineStarts, position } from "./diagnostic.ts";
+import { agentVariableOf } from "./terminal.ts";
 
 export type Format = "pretty" | "agent" | "json" | "github";
 
@@ -25,19 +26,6 @@ const ANSI: Record<Style, string> = {
 };
 
 /**
- * Set by a coding agent: `AGENT` and `CLAUDECODE`, which `bun lint`
- * reads; `AI_AGENT`, the shared name; and `CODEX_CI` and
- * `CODEX_THREAD_ID`, which Codex sets.
- */
-export const AGENT_ENV: string[] = [
-  "AGENT",
-  "AI_AGENT",
-  "CLAUDECODE",
-  "CODEX_CI",
-  "CODEX_THREAD_ID",
-];
-
-/**
  * The format when `--format` isn't given: `SVELTE_LINT_FORMAT` when set,
  * else `agent` when an `AGENT_ENV` variable is set to a value other than
  * empty or `0`, as `bun lint` reads its own, else `pretty`.
@@ -53,17 +41,6 @@ export function defaultFormat(
   return agentVariable
     ? { format: "agent", agentVariable }
     : { format: "pretty" };
-}
-
-// A coding agent reads the output whatever the format, so this decides
-// color and redraws too, not only the default format.
-export function agentVariableOf(
-  env: Record<string, string | undefined>,
-): string | undefined {
-  return AGENT_ENV.find((name) => {
-    const value = env[name];
-    return value !== undefined && value !== "" && value !== "0";
-  });
 }
 
 /**

@@ -14,15 +14,11 @@ import {
   wantsAscii,
   wantsRedraw,
 } from "./live.ts";
-import {
-  agentVariableOf,
-  defaultFormat,
-  type Format,
-  report,
-} from "./report.ts";
+import { defaultFormat, type Format, report } from "./report.ts";
 import {
   createPaint,
   fitHelp,
+  isAgent,
   PLAIN,
   plural,
   SEPARATOR,
@@ -217,7 +213,7 @@ export async function main(argv: string[]): Promise<0 | 1 | 2> {
     return 2;
   }
   // A coding agent reads escape codes as noise, whatever the format.
-  const agent = agentVariableOf(env) !== undefined;
+  const agent = isAgent(env);
   const forced = values.color ?? (values["no-color"] ? false : undefined);
   const color = wantsColor(forced, process.stdout.isTTY === true, env, agent);
   const cache = !values["no-cache"];
