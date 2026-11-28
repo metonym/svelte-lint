@@ -4,7 +4,6 @@ import { parseArgs } from "node:util";
 import { count, select } from "./api.ts";
 import { readBunfig, tableOf } from "./config.ts";
 import type { Diagnostic } from "./diagnostic.ts";
-import { fitHelp } from "./help.ts";
 import { checkRules, lint, lintAndFix } from "./lint.ts";
 import {
   ASCII_GLYPHS,
@@ -23,6 +22,7 @@ import {
 } from "./report.ts";
 import {
   createPaint,
+  fitHelp,
   PLAIN,
   plural,
   SEPARATOR,
@@ -171,7 +171,9 @@ export async function main(argv: string[]): Promise<0 | 1 | 2> {
   const { values, positionals } = parsed;
   if (values.help) {
     const { stdout } = process;
-    console.log(fitHelp(HELP, stdout.isTTY === true, stdout.columns));
+    console.log(
+      fitHelp(HELP, stdout.isTTY === true, stdout.columns, { words: "keep" }),
+    );
     return 0;
   }
   if (values.version) {
@@ -339,12 +341,12 @@ async function watchMode(options: WatchMode): Promise<never> {
     process,
     write: (text) => stderr.write(text),
     terminal: erases,
+    // Without the erase, the line needs its own start, since the
+    // terminal's ^C echo ends the line before.
+    echo: erases ? "erase" : stderr.isTTY === true ? "newline" : "keep",
     onStop: () => {
       state.close();
-      // Without the erase, the line needs its own start, since the
-      // terminal's ^C echo ends the line before.
-      const lead = stderr.isTTY === true && !erases ? "\n" : "";
-      stderr.write(`${lead}${stopLine(look, state.last, options.quiet)}\n`);
+      stderr.write(`${stopLine(look, state.last, options.quiet)}\n`);
     },
   });
   const watcher = await watchComponents({
