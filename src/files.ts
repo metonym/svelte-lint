@@ -1,3 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { lintIgnores, tableOf, templateConfig } from "./config.ts";
 import { glob } from "./glob.ts";
 
 const LINE_BREAK = /\r?\n/;
@@ -128,4 +132,24 @@ export async function listComponents(
     git(root, "ls-files", "--others", "--exclude-standard", "--", "*.svelte"),
   ]);
   return [...new Set([...(changed ?? []), ...(untracked ?? [])])];
+}
+
+// Those of `files` that exist and that neither `[svelte-lint]`'s
+// `ignorePatterns` nor `[lint]`'s skip. Here, not in lint.ts, so picking
+// the components loads none of the rules.
+export function filterComponents(root: string, files: string[]): string[] {
+  const bunfigPath = join(root, "bunfig.toml");
+  const bunfig = existsSync(bunfigPath)
+    ? tableOf(Bun.TOML.parse(readFileSync(bunfigPath, "utf8")))
+    : {};
+  // Only its ignorePatterns, which the rules' defaults don't change.
+  const { ignorePatterns } = templateConfig(bunfig, {});
+  const ignore = ignorePatterns.map((p) => new Bun.Glob(p));
+  const lintIgnored = lintIgnores(bunfig);
+  return [...new Set(files)].filter(
+    (file) =>
+      existsSync(join(root, file)) &&
+      !ignore.some((glob) => glob.match(file)) &&
+      !lintIgnored(file),
+  );
 }

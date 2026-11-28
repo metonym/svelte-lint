@@ -1,10 +1,9 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Analysis, CompilerWarning, Job } from "./analyze.ts";
 import { cacheKey, type Entry, hash, loadCache, saveCache } from "./cache.ts";
 import {
-  lintIgnores,
   rulesFor,
   type Severity,
   splitRules,
@@ -49,7 +48,7 @@ interface LintResult {
 const readsOtherFiles = (entry: Entry): boolean =>
   entry.diagnostics.some((d) => d.rule?.startsWith("import/"));
 
-const byPosition = (a: Diagnostic, b: Diagnostic) =>
+export const byPosition = (a: Diagnostic, b: Diagnostic): number =>
   a.file.localeCompare(b.file) || a.start - b.start;
 
 /**
@@ -321,67 +320,4 @@ function collect(
     }
   }
   return found;
-}
-
-/**
- * Applies each file's fixes that don't overlap, then lints the fixed files
- * again, as ESLint does, until nothing is left to fix or after 10 passes.
- */
-export async function lintAndFix(
-  root: string,
-  files: string[],
-  options: LintOptions = { cache: true },
-): Promise<LintResult> {
-  let result = await lint(root, files, options);
-  for (let pass = 0; pass < 10; pass++) {
-    const fixed = new Set<string>();
-    const byFile = Map.groupBy(
-      result.diagnostics.filter((d) => d.fix),
-      (d) => d.file,
-    );
-    for (const [file, list] of byFile) {
-      let source = result.sources.get(file) ?? "";
-      let last = Number.POSITIVE_INFINITY;
-      for (const { fix } of list.sort(
-        (a, b) => (b.fix?.start ?? 0) - (a.fix?.start ?? 0),
-      )) {
-        if (!fix || fix.end > last) continue;
-        source = source.slice(0, fix.start) + fix.text + source.slice(fix.end);
-        last = fix.start;
-      }
-      writeFileSync(join(root, file), source);
-      fixed.add(file);
-    }
-    if (fixed.size === 0) break;
-    // eslint-disable-next-line no-await-in-loop -- each pass lints what the one before it fixed
-    const again = await lint(root, [...fixed], options);
-    const rest = result.diagnostics.filter((d) => !fixed.has(d.file));
-    for (const [file, source] of again.sources)
-      result.sources.set(file, source);
-    result = {
-      diagnostics: [...rest, ...again.diagnostics].sort(byPosition),
-      sources: result.sources,
-    };
-  }
-  return result;
-}
-
-/**
- * `files` that exist and that neither `[svelte-lint]`'s `ignorePatterns`
- * nor `[lint]`'s skip.
- */
-export function filterComponents(root: string, files: string[]): string[] {
-  const bunfigPath = join(root, "bunfig.toml");
-  const bunfig = existsSync(bunfigPath)
-    ? tableOf(Bun.TOML.parse(readFileSync(bunfigPath, "utf8")))
-    : {};
-  const config = templateConfig(bunfig, DEFAULT_RULES);
-  const ignore = config.ignorePatterns.map((p) => new Bun.Glob(p));
-  const lintIgnored = lintIgnores(bunfig);
-  return [...new Set(files)].filter(
-    (file) =>
-      existsSync(join(root, file)) &&
-      !ignore.some((glob) => glob.match(file)) &&
-      !lintIgnored(file),
-  );
 }

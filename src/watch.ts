@@ -2,9 +2,8 @@ import { existsSync, watch as watchFiles } from "node:fs";
 import { join } from "node:path";
 
 import type { Diagnostic } from "./diagnostic.ts";
-import { gitIgnored } from "./files.ts";
+import { filterComponents, gitIgnored } from "./files.ts";
 import {
-  filterComponents,
   isScriptProblem,
   lint,
   type LintOptions,

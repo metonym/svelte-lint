@@ -3,13 +3,13 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { findRoot } from "./config.ts";
 import type { Diagnostic as Found } from "./diagnostic.ts";
-import { gitIgnored, listComponents, type ListMode } from "./files.ts";
-import { glob } from "./glob.ts";
 import {
   filterComponents,
-  lint as lintComponents,
-  lintAndFix,
-} from "./lint.ts";
+  gitIgnored,
+  listComponents,
+  type ListMode,
+} from "./files.ts";
+import { glob } from "./glob.ts";
 import { locate } from "./report.ts";
 import type {
   Diagnostic,
@@ -19,7 +19,6 @@ import type {
   Watcher,
   WatchOptions,
 } from "./types.ts";
-import { watchComponents } from "./watch.ts";
 
 /** A path's own segment, or a parent's, that starts with a dot. */
 const DOT_FOLDER = /(^|\/)\.[^./]/;
@@ -129,7 +128,9 @@ export async function lint(options: LintOptions = {}): Promise<LintResult> {
     staged: options.staged,
     changed: options.changed,
   });
-  const run = options.fix ? lintAndFix : lintComponents;
+  const run = options.fix
+    ? (await import("./fix.ts")).lintAndFix
+    : (await import("./lint.ts")).lint;
   const result = await run(root, files, { cache: options.cache ?? true });
   const diagnostics = located(result.diagnostics, result.sources);
   return { root, files, skipped, diagnostics, ...count(diagnostics) };
@@ -138,6 +139,7 @@ export async function lint(options: LintOptions = {}): Promise<LintResult> {
 export async function watch(options: WatchOptions): Promise<Watcher> {
   const cwd = resolve(options.cwd ?? process.cwd());
   const { root, files, paths } = await select(cwd, options.paths ?? [], {});
+  const { watchComponents } = await import("./watch.ts");
   return watchComponents({
     root,
     files,
