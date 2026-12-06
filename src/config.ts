@@ -1,7 +1,45 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
+import type { SvelteLintErrorCode, SvelteLintErrorKind } from "./types.ts";
+
 export type Severity = "error" | "warn" | "off";
+
+// The error class lives here, since the API and the rules load this
+// module already: a module of its own would add one to each start.
+// types.ts, the package's index.d.ts, declares it and its codes.
+
+const KINDS: Record<SvelteLintErrorCode, SvelteLintErrorKind> = {
+  SL_PATH_NOT_FOUND: "usage",
+  SL_PATH_OUTSIDE_PROJECT: "usage",
+  SL_NO_COMPONENTS: "usage",
+  SL_PATH_IGNORED: "usage",
+  SL_BAD_RULE: "usage",
+  SL_UNKNOWN_RULE: "usage",
+  SL_GIT_NOT_REPO: "git",
+  SL_GIT_NO_DEFAULT_BRANCH: "git",
+  SL_GIT_NO_MERGE_BASE: "git",
+  SL_BUN_LINT_FAILED: "environment",
+  SL_INTERNAL: "other",
+};
+
+/**
+ * An error svelte-lint names: its `code` says which failure, its `kind`
+ * what to do.
+ */
+export class SvelteLintError extends Error {
+  readonly code: SvelteLintErrorCode;
+  readonly kind: SvelteLintErrorKind;
+  constructor(
+    code: SvelteLintErrorCode,
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.code = code;
+    this.kind = KINDS[code];
+  }
+}
 
 type Toml = Record<string, unknown>;
 
@@ -125,7 +163,8 @@ export function splitRules(
     const name = match?.[1];
     const setting = match?.[2];
     if (!name || !setting) {
-      throw new Error(
+      throw new SvelteLintError(
+        "SL_BAD_RULE",
         `--rule takes "name: severity", as bun lint does, not ${JSON.stringify(value)}`,
       );
     }
@@ -134,13 +173,15 @@ export function splitRules(
       continue;
     }
     if (!known.includes(name)) {
-      throw new Error(
+      throw new SvelteLintError(
+        "SL_UNKNOWN_RULE",
         `--rule names ${name}, which isn't a svelte-lint rule: ${known.join(", ")}`,
       );
     }
     const level = LEVEL.exec(setting)?.[1];
     if (level === undefined) {
-      throw new Error(
+      throw new SvelteLintError(
+        "SL_BAD_RULE",
         `--rule ${name} takes error, warn or off, not ${JSON.stringify(setting)}`,
       );
     }
@@ -287,5 +328,8 @@ function tomlValue(value: unknown): string {
     );
     return `{ ${entries.join(", ")} }`;
   }
-  throw new Error(`Can't write ${String(value)} to TOML`);
+  throw new SvelteLintError(
+    "SL_INTERNAL",
+    `Can't write ${String(value)} to TOML`,
+  );
 }

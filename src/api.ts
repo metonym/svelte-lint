@@ -1,7 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-import { findRoot } from "./config.ts";
+import { findRoot, SvelteLintError } from "./config.ts";
 import type { Diagnostic as Found } from "./diagnostic.ts";
 import {
   filterComponents,
@@ -60,9 +60,15 @@ export async function select(
     const absolute = resolve(cwd, path);
     const scoped = relative(root, absolute).replaceAll("\\", "/");
     if (!existsSync(absolute))
-      throw new Error(`${path}: no such file or folder`);
+      throw new SvelteLintError(
+        "SL_PATH_NOT_FOUND",
+        `${path}: no such file or folder`,
+      );
     if (scoped === ".." || scoped.startsWith("../") || isAbsolute(scoped))
-      throw new Error(`${path} is outside the project, ${root}`);
+      throw new SvelteLintError(
+        "SL_PATH_OUTSIDE_PROJECT",
+        `${path} is outside the project, ${root}`,
+      );
     return { path, scoped };
   });
   // --staged and --changed pick from what git sees, and may pick none.
@@ -94,9 +100,14 @@ export async function select(
         continue;
       }
       const under = scopedFound.filter((file) => isUnder(file, scoped));
-      if (under.length === 0) throw new Error(`${path} has no components`);
+      if (under.length === 0)
+        throw new SvelteLintError(
+          "SL_NO_COMPONENTS",
+          `${path} has no components`,
+        );
       if (!under.some((file) => kept.has(file)))
-        throw new Error(
+        throw new SvelteLintError(
+          "SL_PATH_IGNORED",
           `${path}: ignorePatterns in bunfig.toml skip every component in it`,
         );
     }

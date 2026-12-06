@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 
 import type { Analysis } from "./analyze.ts";
 import { mapLimit } from "./bounded.ts";
-import { isTable, moduleBunfig } from "./config.ts";
+import { isTable, moduleBunfig, SvelteLintError } from "./config.ts";
 import { type Diagnostic, type Fix, lineStarts, offset } from "./diagnostic.ts";
 import { toSource } from "./emit.ts";
 import { mirror } from "./mirror.ts";
@@ -167,7 +167,8 @@ async function collectReport(
     child.exited,
   ]);
   if (!existsSync(report)) {
-    throw new Error(
+    throw new SvelteLintError(
+      "SL_BUN_LINT_FAILED",
       `bun lint didn't write a report: svelte-lint needs a Bun with \`bun lint\`, 1.4.5 or a canary build, and runs ${process.execPath} (${Bun.version}).\n${stderr}`,
     );
   }

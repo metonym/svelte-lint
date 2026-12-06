@@ -128,3 +128,53 @@ export declare function lint(options?: LintOptions): Promise<LintResult>;
  * `bunfig.toml`, changes.
  */
 export declare function watch(options: WatchOptions): Promise<Watcher>;
+
+/**
+ * What a caller does about an error: `usage`, svelte-lint was called
+ * wrong; `git`, git can't pick the components; `environment`, `bun
+ * lint` can't run, or refused the run, in its own words; `other`, a
+ * failure svelte-lint didn't name.
+ */
+export type SvelteLintErrorKind = "usage" | "git" | "environment" | "other";
+
+/**
+ * Which failure it is, stable across releases: a code is never reused for
+ * another meaning.
+ */
+export type SvelteLintErrorCode =
+  /** A path that doesn't exist. */
+  | "SL_PATH_NOT_FOUND"
+  /** A path outside the project root. */
+  | "SL_PATH_OUTSIDE_PROJECT"
+  /** A folder with no component in it. */
+  | "SL_NO_COMPONENTS"
+  /** A folder whose every component `ignorePatterns` skip. */
+  | "SL_PATH_IGNORED"
+  /** A `--rule` without a severity, or with one that isn't one. */
+  | "SL_BAD_RULE"
+  /** A `--rule` that names a `svelte/` rule svelte-lint doesn't have. */
+  | "SL_UNKNOWN_RULE"
+  /** `--staged` outside a git repository. */
+  | "SL_GIT_NOT_REPO"
+  /** `--changed` with no ref, and no default branch to diff against. */
+  | "SL_GIT_NO_DEFAULT_BRANCH"
+  /** `--changed` with a ref that shares no commit with HEAD. */
+  | "SL_GIT_NO_MERGE_BASE"
+  /** `bun lint` wrote no report: this Bun has none, or it refused the run. */
+  | "SL_BUN_LINT_FAILED"
+  /** A failure svelte-lint didn't anticipate: a bug. */
+  | "SL_INTERNAL";
+
+/**
+ * An error svelte-lint names: its `code` says which failure, its `kind`
+ * what to do.
+ */
+export declare class SvelteLintError extends Error {
+  readonly code: SvelteLintErrorCode;
+  readonly kind: SvelteLintErrorKind;
+  constructor(
+    code: SvelteLintErrorCode,
+    message: string,
+    options?: ErrorOptions,
+  );
+}

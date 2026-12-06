@@ -2,7 +2,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { mapLimit } from "./bounded.ts";
-import { lintIgnores, tableOf, templateConfig } from "./config.ts";
+import {
+  lintIgnores,
+  SvelteLintError,
+  tableOf,
+  templateConfig,
+} from "./config.ts";
 import { glob } from "./glob.ts";
 
 const LINE_BREAK = /\r?\n/;
@@ -74,7 +79,8 @@ async function defaultBranch(root: string): Promise<string> {
   );
   const ref = candidates.find((_, n) => found[n]);
   if (ref) return ref;
-  throw new Error(
+  throw new SvelteLintError(
+    "SL_GIT_NO_DEFAULT_BRANCH",
     "--changed found no default branch: name one, as --changed=<ref>",
   );
 }
@@ -102,7 +108,11 @@ export async function listComponents(
       "--",
       "*.svelte",
     );
-    if (!staged) throw new Error("--staged needs a git repository");
+    if (!staged)
+      throw new SvelteLintError(
+        "SL_GIT_NOT_REPO",
+        "--staged needs a git repository",
+      );
     return staged;
   }
   if (mode.changed == null) {
@@ -121,7 +131,10 @@ export async function listComponents(
   const ref = mode.changed === true ? await defaultBranch(root) : mode.changed;
   const [base] = (await git(root, "merge-base", "HEAD", ref)) ?? [];
   if (!base)
-    throw new Error(`--changed found no common ancestor of HEAD and ${ref}`);
+    throw new SvelteLintError(
+      "SL_GIT_NO_MERGE_BASE",
+      `--changed found no common ancestor of HEAD and ${ref}`,
+    );
   const [changed, untracked] = await Promise.all([
     git(
       root,
