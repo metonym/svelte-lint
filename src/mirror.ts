@@ -22,11 +22,11 @@ function list(path: string): Dirent[] {
   }
 }
 
-function isFolder(path: string): boolean {
+function readKind(path: string): "directory" | "other" | "missing" {
   try {
-    return statSync(path).isDirectory();
+    return statSync(path).isDirectory() ? "directory" : "other";
   } catch {
-    return false;
+    return "missing";
   }
 }
 
@@ -94,7 +94,10 @@ export function mirror(root: string, dir: string, files: string[]): void {
         )
           unlinkSync(path);
       } else if (entry.isDirectory()) {
-        if (original?.isDirectory() || isFolder(join(there, name))) {
+        if (
+          original?.isDirectory() ||
+          readKind(join(there, name)) === "directory"
+        ) {
           if (!folders.has(child)) {
             folders.add(child);
             queue.push(child);
@@ -129,7 +132,7 @@ export function mirror(root: string, dir: string, files: string[]): void {
   // workspace may be a parent's.
   if (!existsSync(join(dir, "node_modules"))) {
     for (let at = dirname(root); at !== dirname(at); at = dirname(at)) {
-      if (isFolder(join(at, "node_modules"))) {
+      if (readKind(join(at, "node_modules")) === "directory") {
         link(join(at, "node_modules"), join(dir, "node_modules"), true);
         break;
       }
