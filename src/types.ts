@@ -1,7 +1,7 @@
 // The package's public API, as consumers see it: the build copies this
 // file as dist/index.d.ts, so it imports nothing and holds only
-// declarations. tests/api.test.ts fails when an implementation's signature
-// drifts from its declaration here.
+// declarations. A test fails when an implementation's signature drifts
+// from its declaration here.
 
 /**
  * A change that fixes a problem: replace `start` to `end` of the component
