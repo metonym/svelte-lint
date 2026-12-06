@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import type { Analysis } from "./analyze.ts";
+import { mapLimit } from "./bounded.ts";
 import { isTable, moduleBunfig } from "./config.ts";
 import { type Diagnostic, type Fix, lineStarts, offset } from "./diagnostic.ts";
 import { toSource } from "./emit.ts";
@@ -51,6 +52,9 @@ function isEslintResult(value: unknown): value is EslintResult {
 }
 
 const SEPARATOR = /[\\/]/;
+// Modules written at once, so a large project stays well under
+// macOS's default limit of 256 open files.
+const OPEN_FILES = 64;
 
 const modulePath = (component: Component): string =>
   `${component.file}.${component.module.typescript ? "ts" : "js"}`;
@@ -117,23 +121,21 @@ export async function startScriptLint(
   }
   // In parallel, 3x faster than one at a time. bun lint keeps no cache, so
   // there's no modification time to preserve by skipping unchanged ones.
-  await Promise.all(
-    [...byModule].map(async ([path, component]) => {
-      const module = join(dir, path);
-      // A link here is a project file whose name differs only in case,
-      // `counter.svelte.ts` beside `Counter.svelte`, on a file system that
-      // ignores case, as macOS's does: writing through it would replace the
-      // project's file.
-      if (lstatSync(module, { throwIfNoEntry: false })?.isSymbolicLink())
-        unlinkSync(module);
-      await Bun.write(module, component.module.code);
-      // The link `mirror` made stands in for the module until now. Only
-      // ever a link: the component itself is in the project.
-      const link = join(dir, component.file);
-      if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink())
-        unlinkSync(link);
-    }),
-  );
+  await mapLimit([...byModule], OPEN_FILES, async ([path, component]) => {
+    const module = join(dir, path);
+    // A link here is a project file whose name differs only in case,
+    // `counter.svelte.ts` beside `Counter.svelte`, on a file system that
+    // ignores case, as macOS's does: writing through it would replace the
+    // project's file.
+    if (lstatSync(module, { throwIfNoEntry: false })?.isSymbolicLink())
+      unlinkSync(module);
+    await Bun.write(module, component.module.code);
+    // The link `mirror` made stands in for the module until now. Only
+    // ever a link: the component itself is in the project.
+    const link = join(dir, component.file);
+    if (lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink())
+      unlinkSync(link);
+  });
   // Per process too: another run, such as `--watch`, may lint the
   // same project.
   const report = join(dir, `.report-${process.pid}-${id}.json`);

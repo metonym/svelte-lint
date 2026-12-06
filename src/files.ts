@@ -1,10 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { mapLimit } from "./bounded.ts";
 import { lintIgnores, tableOf, templateConfig } from "./config.ts";
 import { glob } from "./glob.ts";
 
 const LINE_BREAK = /\r?\n/;
+// git processes at once: covers the four default-branch candidates, so
+// they all start together.
+const GIT_PROCESSES = 4;
 
 export interface ListMode {
   /** The staged components only. */
@@ -65,8 +69,8 @@ async function defaultBranch(root: string): Promise<string> {
     (await git(root, "rev-parse", "--abbrev-ref", "origin/HEAD")) ?? [];
   if (head && head !== "origin/HEAD") return head;
   const candidates = ["origin/main", "origin/master", "main", "master"];
-  const found = await Promise.all(
-    candidates.map((ref) => git(root, "rev-parse", "--verify", "--quiet", ref)),
+  const found = await mapLimit(candidates, GIT_PROCESSES, (ref) =>
+    git(root, "rev-parse", "--verify", "--quiet", ref),
   );
   const ref = candidates.find((_, n) => found[n]);
   if (ref) return ref;

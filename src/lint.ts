@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Analysis, CompilerWarning, Job } from "./analyze.ts";
+import { mapLimit } from "./bounded.ts";
 import { cacheKey, type Entry, hash, loadCache, saveCache } from "./cache.ts";
 import {
   rulesFor,
@@ -18,6 +19,9 @@ import { templateRules } from "./template-rules.ts";
 // 35 ms to start, so a few, and none below a couple hundred components.
 const BATCHES = 4;
 const PER_BATCH = 200;
+// Files read at once, so a large project stays well under macOS's
+// default limit of 256 open files.
+const OPEN_FILES = 64;
 
 /**
  * Every template rule and compiler pass is on unless `[svelte-lint]` turns
@@ -150,12 +154,10 @@ export async function lint(
       cached.mtime === stat.mtimeMs
     );
   });
-  const read = await Promise.all(
-    files.map((file, n) =>
-      !unchanged[n] || (cache[file]?.diagnostics.length ?? 0) > 0
-        ? Bun.file(join(root, file)).text()
-        : undefined,
-    ),
+  const read = await mapLimit(files, OPEN_FILES, async (file, n) =>
+    !unchanged[n] || (cache[file]?.diagnostics.length ?? 0) > 0
+      ? Bun.file(join(root, file)).text()
+      : undefined,
   );
   for (const [n, { file, stat }] of stats.entries()) {
     const cached = cache[file];
@@ -232,6 +234,7 @@ export async function lint(
     sources,
   );
   const scripts = new Map<string, Diagnostic[]>();
+  // eslint-disable-next-line no-restricted-syntax -- awaits lints already running, one per batch, at most BATCHES
   for (const result of await Promise.all(started.map((s) => s.done))) {
     for (const [file, found] of result) scripts.set(file, found);
   }
