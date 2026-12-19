@@ -1,5 +1,5 @@
 import type { AST, Binding, Program, Scopes } from "svelte-ast";
-import { markupVisitorKeys, walk } from "svelte-ast/walk";
+import { walk } from "svelte-ast/walk";
 
 // eslint-plugin-svelte's `svelte/no-navigation-without-resolve`: an
 // internal URL goes through `resolve()` from `$app/paths`, so SvelteKit
@@ -397,15 +397,13 @@ export function navigationIssues(
       },
     });
   }
-  walk(
-    ast.fragment,
-    {
-      enter(node) {
-        checkCall(node, context, issues);
-        if (node.type === "RegularElement") checkHref(node, context, issues);
-      },
+  // Every key, not just the markup's: a handler such as
+  // `onclick={() => goto("/a")}` navigates from an attribute's expression.
+  walk(ast.fragment, {
+    enter(node) {
+      checkCall(node, context, issues);
+      if (node.type === "RegularElement") checkHref(node, context, issues);
     },
-    markupVisitorKeys,
-  );
+  });
   return issues;
 }
