@@ -41,9 +41,15 @@ export async function run(
     warn(`--format takes ${FORMATS.join(", ")}, not ${format}`);
     return 2;
   }
-  if (values.watch && (values.fix || values.staged || values.changed != null)) {
+  const typeAware =
+    values["type-aware"] ?? (values["no-type-aware"] ? false : undefined);
+  const fixSuggestions = values["fix-suggestions"] ?? undefined;
+  if (
+    values.watch &&
+    (values.fix || fixSuggestions || values.staged || values.changed != null)
+  ) {
     warn(
-      "--watch takes none of --fix, --staged and --changed: a fix would change the files it watches.",
+      "--watch takes none of --fix, --fix-suggestions, --staged and --changed: a fix would change the files it watches.",
     );
     return 2;
   }
@@ -108,7 +114,14 @@ export async function run(
   if (values.watch) {
     const { watchMode } = await import("./watch-mode.ts");
     return watchMode({
-      watch: { root, files, paths, cache, rules },
+      watch: {
+        root,
+        files,
+        paths,
+        cache,
+        rules,
+        ...(typeAware !== undefined && { typeAware }),
+      },
       show: (update) =>
         report(
           quiet(update.diagnostics),
@@ -125,12 +138,18 @@ export async function run(
     });
   }
 
-  const lint = values.fix
-    ? (await import("./fix.ts")).lintAndFix
-    : (await import("./lint.ts")).lint;
+  const lint =
+    values.fix || fixSuggestions
+      ? (await import("./fix.ts")).lintAndFix
+      : (await import("./lint.ts")).lint;
   let result: Awaited<ReturnType<typeof lint>>;
   try {
-    result = await lint(root, files, { cache, rules });
+    result = await lint(root, files, {
+      cache,
+      rules,
+      ...(typeAware !== undefined && { typeAware }),
+      ...(fixSuggestions !== undefined && { fixSuggestions }),
+    });
   } catch (error) {
     warn(messageOf(error));
     return 2;

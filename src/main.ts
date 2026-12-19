@@ -11,6 +11,11 @@ Lints Svelte components: their scripts and markup expressions with
 the template rules and a11y checks [svelte-lint] turns on.
 
   --fix                 Apply the fixes, then lint the fixed components again
+  --fix-suggestions     With --fix, apply a problem's first suggestion
+                        where it has no fix, as bun lint does
+  --type-aware          Also run the rules that need types, as
+                        bun lint --type-aware does (--no-type-aware turns
+                        [lint]'s typeAware off)
   --staged              Only the components staged in git
   --changed[=<ref>]     Only the components that differ from <ref>, committed
                         or not (default: the default branch)
@@ -37,6 +42,9 @@ Exits 1 on an error, or on more warnings than --max-warnings.`;
 
 const OPTIONS = {
   fix: { type: "boolean" },
+  "fix-suggestions": { type: "boolean" },
+  "type-aware": { type: "boolean" },
+  "no-type-aware": { type: "boolean" },
   staged: { type: "boolean" },
   changed: { type: "string" },
   watch: { type: "boolean" },

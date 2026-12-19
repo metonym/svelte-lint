@@ -35,6 +35,12 @@ interface EslintMessage {
   endLine?: number;
   endColumn?: number;
   fix?: { range: [number, number]; text: string };
+  suggestions?: {
+    desc?: string;
+    messageId?: string;
+    message?: string;
+    fix: { range: [number, number]; text: string };
+  }[];
 }
 
 interface EslintResult {
@@ -105,6 +111,7 @@ export async function startScriptLint(
   components: Component[],
   id = 0,
   rules: readonly string[] = [],
+  flags: { typeAware?: boolean; fixSuggestions?: boolean } = {},
 ): Promise<{ done: Promise<Map<string, Diagnostic[]>> }> {
   const byFile = new Map<string, Diagnostic[]>(
     components.map((c) => [c.file, []]),
@@ -148,12 +155,19 @@ export async function startScriptLint(
       "--no-script",
       "--format=json",
       `--output-file=${report}`,
+      ...(flags.typeAware === true
+        ? ["--type-aware"]
+        : flags.typeAware === false
+          ? ["--no-type-aware"]
+          : []),
       ...rules.map((rule) => `--rule=${rule}`),
       ...byModule.keys(),
     ],
     { cwd: dir, stdout: "pipe", stderr: "pipe" },
   );
-  return { done: collectReport(child, report, byModule, byFile) };
+  return {
+    done: collectReport(child, report, byModule, byFile, flags.fixSuggestions),
+  };
 }
 
 async function collectReport(
@@ -161,6 +175,7 @@ async function collectReport(
   report: string,
   byModule: Map<string, Component>,
   byFile: Map<string, Diagnostic[]>,
+  fixSuggestions?: boolean,
 ): Promise<Map<string, Diagnostic[]>> {
   const [stderr] = await Promise.all([
     new Response(child.stderr).text(),
@@ -182,7 +197,12 @@ async function collectReport(
     const starts = lineStarts(component.module.code);
     const list = byFile.get(component.file) ?? [];
     for (const message of result.messages) {
-      const diagnostic = toDiagnostic(component, starts, message);
+      const diagnostic = toDiagnostic(
+        component,
+        starts,
+        message,
+        fixSuggestions,
+      );
       if (diagnostic && !isSvelteIdiom(component, diagnostic))
         list.push(diagnostic);
     }
@@ -217,6 +237,7 @@ function toDiagnostic(
   component: Component,
   starts: number[],
   message: EslintMessage,
+  fixSuggestions?: boolean,
 ): Diagnostic | null {
   const { module } = component;
   const moduleStart = offset(starts, message.line, message.column);
@@ -228,16 +249,32 @@ function toDiagnostic(
   // A problem in the generated part, such as an unused `eslint-disable`.
   if (start == null) return null;
   const end = toSource(module, moduleEnd) ?? start;
-  let fix: Fix | undefined;
-  if (message.fix) {
-    const [a, b] = message.fix.range;
+  // Only a fix that stays inside one script or one expression.
+  const mapFix = (change: {
+    range: [number, number];
+    text: string;
+  }): Fix | undefined => {
+    const [a, b] = change.range;
     const fixStart = toSource(module, a);
     const fixEnd = toSource(module, b);
-    // Only a fix that stays inside one script or one expression.
-    if (fixStart != null && fixEnd != null && fixEnd - fixStart === b - a) {
-      fix = { start: fixStart, end: fixEnd, text: message.fix.text };
-    }
-  }
+    return fixStart != null && fixEnd != null && fixEnd - fixStart === b - a
+      ? { start: fixStart, end: fixEnd, text: change.text }
+      : undefined;
+  };
+  let fix = message.fix ? mapFix(message.fix) : undefined;
+  const suggestions = (message.suggestions ?? []).flatMap((s) => {
+    const mapped = mapFix(s.fix);
+    return mapped
+      ? [
+          {
+            message: s.desc ?? s.message ?? s.messageId ?? "",
+            fix: mapped,
+          },
+        ]
+      : [];
+  });
+  // `--fix-suggestions`, as `bun lint` applies a rule's first suggestion.
+  if (!fix && fixSuggestions) fix = suggestions[0]?.fix;
   return {
     file: component.file,
     rule: message.ruleId,
@@ -246,12 +283,14 @@ function toDiagnostic(
     start,
     end: Math.max(end, start),
     ...(fix && { fix }),
+    ...(suggestions.length > 0 && { suggestions }),
   };
 }
 
-const TYPESCRIPT_ESLINT = /^@typescript-eslint\//;
-const RULE = (id: string | null): string =>
-  (id ?? "").replace(TYPESCRIPT_ESLINT, "");
+// `bun lint` reports `@typescript-eslint/…`, and accepts `typescript/…`
+// and `eslint/…` in a config, so the same rule must match by any name.
+const PREFIX = /^(?:@typescript-eslint|typescript|eslint)\//;
+const RULE = (id: string | null): string => (id ?? "").replace(PREFIX, "");
 
 // The props, events and slots of a TypeScript component, which
 // Svelte reads.
@@ -271,14 +310,34 @@ const SVELTE_TYPES = new Set(["$$Props", "$$Events", "$$Slots"]);
  *   declared with `let`, as Svelte's docs do.
  * - `no-unused-vars`: `$$Props`, `$$Events` and `$$Slots` type the
  *   component.
+ * - `bun/no-side-effects-on-import`: an instance script runs for each
+ *   component a parent creates, not when its module is imported, so a
+ *   top-level `$effect` or `onMount` there is how Svelte works. In a
+ *   module script the import really is the run, and it stands.
+ * - the `no-unsafe-*` family and `restrict-plus-operands`: a name the
+ *   markup declares, a store, or a declarator a rune initializes
+ *   reaches the module without the type Svelte knows, so the checker
+ *   reads it as `any`. The report starts at that name or pattern.
  */
+const TYPE_AWARE_ANY = new Set([
+  "no-unsafe-assignment",
+  "no-unsafe-argument",
+  "no-unsafe-call",
+  "no-unsafe-member-access",
+  "no-unsafe-return",
+  "no-unsafe-enum-comparison",
+  "no-unsafe-unary-minus",
+  "restrict-plus-operands",
+]);
+
 export function isSvelteIdiom(
   component: Component,
   diagnostic: Diagnostic,
 ): boolean {
   const { facts } = component.module;
   const { start } = diagnostic;
-  switch (RULE(diagnostic.rule)) {
+  const rule = RULE(diagnostic.rule);
+  switch (rule) {
     case "no-self-assign":
       return !facts.runes && facts.instance.includes(start);
     case "no-unused-labels":
@@ -292,7 +351,16 @@ export function isSvelteIdiom(
       return facts.letRunes.includes(start);
     case "no-unused-vars":
       return SVELTE_TYPES.has(component.source.slice(start, diagnostic.end));
+    case "bun/no-side-effects-on-import":
+      return (
+        facts.instanceScript != null &&
+        facts.instanceScript[0] <= start &&
+        start <= facts.instanceScript[1]
+      );
     default:
-      return false;
+      return (
+        TYPE_AWARE_ANY.has(rule) &&
+        (facts.markupRefs.includes(start) || facts.runeInits.includes(start))
+      );
   }
 }

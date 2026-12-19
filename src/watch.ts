@@ -41,6 +41,8 @@ interface WatchOptions {
   cache: boolean;
   /** `--rule` values, `name: severity`. */
   rules?: readonly string[];
+  /** `--type-aware` / `--no-type-aware` for `bun lint`, if set. */
+  typeAware?: boolean;
   onUpdate: (update: Update) => void;
 }
 
@@ -65,6 +67,9 @@ export async function watchComponents(
   const lintOptions: LintOptions = {
     cache: options.cache,
     ...(options.rules && { rules: options.rules }),
+    ...(options.typeAware !== undefined && {
+      typeAware: options.typeAware,
+    }),
   };
   let session: Session = openSession(root, lintOptions);
   const files = new Set(options.files);

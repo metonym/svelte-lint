@@ -66,6 +66,21 @@ export interface Facts {
   letRunes: number[];
   /** Each top-level `$:` label, `[start, end]`. */
   labels: [number, number][];
+  /** The instance script's content range, if it has one. */
+  instanceScript: [number, number] | null;
+  /**
+   * References to names the markup declares (an each item, an await
+   * value) and to stores (`$count`): the module types them without
+   * what Svelte knows, so type-aware rules report them as `any`.
+   */
+  markupRefs: number[];
+  /**
+   * The pattern of each declarator initialized by a rune call, such as
+   * `let { count }: Props = $props()`: where Svelte's own rune
+   * declarations duplicate the module's stubs, the checker reads the
+   * call as `any` whatever the annotation says.
+   */
+  runeInits: number[];
 }
 
 const PROPS_OR_DERIVED = /^\$(props|derived)\b/;
@@ -78,6 +93,9 @@ export function facts(emitted: Emitted): Facts {
     props: [],
     letRunes: [],
     labels: [],
+    instanceScript: null,
+    markupRefs: [],
+    runeInits: [],
   };
   for (const binding of scopes.instance.declarations.values()) {
     if (binding.node) result.instance.push(binding.node.start);
@@ -93,7 +111,51 @@ export function facts(emitted: Emitted): Facts {
       result.labels.push([statement.start, statement.label.end]);
     }
   }
+  const instance = emitted.ast.instance?.content;
+  result.instanceScript = instance ? [instance.start, instance.end] : null;
+  walk(emitted.ast.fragment, {
+    enter(node) {
+      if (node.type !== "Identifier") return;
+      const binding = scopes.bindingOf(node);
+      if (binding && MARKUP_KINDS.has(binding.kind))
+        result.markupRefs.push(node.start);
+    },
+  });
+  for (const scope of [scopes.instance, scopes.module]) {
+    if (!scope) continue;
+    for (const binding of scope.declarations.values()) {
+      for (const reference of binding.references) {
+        if (reference.store) result.markupRefs.push(reference.node.start);
+      }
+    }
+  }
+  for (const script of [emitted.ast.instance, emitted.ast.module]) {
+    if (!script) continue;
+    walk(script.content, {
+      enter(node) {
+        if (node.type !== "VariableDeclarator" || !node.init) return;
+        if (isRuneCall(node.init)) result.runeInits.push(node.id.start);
+      },
+    });
+  }
   return result;
+}
+
+const RUNE_INITS = new Set(["$props", "$state", "$derived", "$bindable"]);
+
+// Only a call whose return initializes a variable: `$effect` registers
+// a callback, so it initializes nothing.
+function isRuneCall(node: AST.SvelteNode): boolean {
+  if (node.type !== "CallExpression") return false;
+  const { callee } = node;
+  if (callee.type === "Identifier") return RUNE_INITS.has(callee.name);
+  return (
+    callee.type === "MemberExpression" &&
+    callee.object.type === "Identifier" &&
+    callee.object.name === "$derived" &&
+    callee.property.type === "Identifier" &&
+    callee.property.name === "by"
+  );
 }
 
 const DECLARED_BY_SVELTE = [
@@ -108,6 +170,23 @@ const DECLARED_BY_SVELTE = [
   "$inspect",
   "$host",
 ];
+
+// The runes as TypeScript declarations, for a TypeScript component's
+// module: enough of each signature for the rules that read types.
+const RUNE_STUBS: Record<string, string> = {
+  $$props: "declare const $$props: Record<string, unknown>;",
+  $$restProps: "declare const $$restProps: Record<string, unknown>;",
+  $$slots: "declare const $$slots: Record<string, unknown>;",
+  $state: "declare const $state: <T>(initial: T) => T;",
+  $derived:
+    "declare const $derived: (<T>(value: T) => T) & { by: <T>(fn: () => T) => T };",
+  $effect:
+    "declare const $effect: ((fn: () => void | (() => void)) => void) & { pre: (fn: () => void | (() => void)) => void; root: (fn: () => void | (() => void)) => () => void; tree: (fn: () => void | (() => void)) => void; tracking: () => boolean };",
+  $props: "declare const $props: <T = Record<string, unknown>>() => T;",
+  $bindable: "declare const $bindable: <T>(initial?: T) => T;",
+  $inspect: "declare const $inspect: (...values: unknown[]) => void;",
+  $host: "declare const $host: () => unknown;",
+};
 
 // Fields that declare names rather than hold expressions.
 const DECLARES = new Set([
@@ -318,25 +397,68 @@ export function emit(source: string, full = false): Emitted {
   // `debugger` is reported by bun lint's default rules, so the directive
   // is always used and bun lint doesn't report it.
   code += "\n/* eslint-disable */\ndebugger;\n";
-  code += `var __svelte, ${[...declare].join(", ")};\n`;
+  if (typescript) {
+    // Typed stubs, so type-aware rules read a `$state(0)` as a number
+    // instead of `any`: the annotation a prop declares is the destructure's
+    // contextual type, as it is for Svelte.
+    const declared = new Set<string>();
+    for (const scope of top)
+      for (const name of scope.declarations.keys()) declared.add(name);
+    const stubs = DECLARED_BY_SVELTE.filter((name) => !declared.has(name)).map(
+      (name) => RUNE_STUBS[name] ?? `declare const ${name}: unknown;`,
+    );
+    code += `declare const __svelte: (...args: unknown[]) => void;\n${stubs.join("\n")}\n`;
+    const dynamic = [...declare].filter(
+      (name) => !DECLARED_BY_SVELTE.includes(name),
+    );
+    if (dynamic.length > 0) code += `var ${dynamic.join(", ")};\n`;
+  } else {
+    code += `var __svelte, ${[...declare].join(", ")};\n`;
+  }
   code += `(() => { ${[...reads].map((name) => `${name};`).join(" ")} ${[
     ...writes,
   ]
     .map((name) => `${name} = ${name};`)
     .join(" ")} });\n/* eslint-enable */\n`;
 
+  // A markup name is a parameter of the function around its
+  // expression, so the checker sees it declared: a snippet parameter
+  // keeps its annotation, an each index is a number, and the rest is
+  // `unknown`, which says less than Svelte knows but more than `any`.
+  const paramFor = (binding: {
+    kind: string;
+    name: string;
+    node?: { start: number; end: number } | null;
+  }): string => {
+    const { name } = binding;
+    if (!typescript) return name;
+    if (binding.kind === "each-index") return `${name}: number`;
+    if (binding.kind === "snippet-param" && binding.node) {
+      const text = source.slice(binding.node.start, binding.node.end);
+      if (
+        text.startsWith(name) &&
+        text.slice(name.length).trimStart().startsWith(":")
+      )
+        return text;
+    }
+    return `${name}: unknown`;
+  };
+
   const segments: Segment[] = [];
   for (const expression of markupExpressions(ast.fragment)) {
-    const local = new Set<string>();
+    const local = new Map<string, string>();
     for (const id of identifiers(expression)) {
       const binding = scopes.bindingOf(id);
-      if (binding && MARKUP_KINDS.has(binding.kind)) local.add(binding.name);
+      if (binding && MARKUP_KINDS.has(binding.kind))
+        if (!local.has(binding.name))
+          local.set(binding.name, paramFor(binding));
     }
-    // Names the markup declares, such as an each block's item, are the
-    // parameters of a function around the expression, which uses them all.
+    // The parameters are the names the markup declares, so the
+    // expression's names are bound instead of read as globals.
+    const params = [...local.values()];
     const open =
-      local.size > 0
-        ? `__svelte(${hasAwait(expression) ? "async " : ""}(${[...local].join(", ")}) => (`
+      params.length > 0
+        ? `__svelte(${hasAwait(expression) ? "async " : ""}(${params.join(", ")}) => (`
         : "__svelte(";
     code += open;
     segments.push({
@@ -344,7 +466,7 @@ export function emit(source: string, full = false): Emitted {
       source: expression.start,
       length: expression.end - expression.start,
     });
-    code += `${source.slice(expression.start, expression.end)}${local.size > 0 ? "))" : ")"};\n`;
+    code += `${source.slice(expression.start, expression.end)}${params.length > 0 ? "))" : ")"};\n`;
   }
 
   return { code, typescript, scripts, segments, ast, scopes, runes };

@@ -46,7 +46,7 @@ run found.**
   <img alt="svelte-lint --watch on a two-component project: it reports a button with no type in src/Counter.svelte, the component is fixed and saved, and it reports no problems in 2 files; Ctrl-C ends it with Stopped watching · no problems in 2 files" src="https://raw.githubusercontent.com/metonym/svelte-lint/master/.github/assets/watch-light.svg">
 </picture>
 
-It needs a Bun with `bun lint`: 1.4.5, or a canary build until it ships.
+It needs Bun 1.5.0 or later, the first stable release with `bun lint`.
 
 ## Why
 
@@ -93,6 +93,8 @@ svelte-lint --watch              # again on each save
 | Option                  | Description                                                                                                                                                                                                                                                |
 | :---------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--fix`                 | Apply the fixes, then lint the fixed components again, up to 10 times                                                                                                                                                                                      |
+| `--fix-suggestions`     | With `--fix`, apply a problem's first suggestion where it has no fix, as `bun lint` does; without `--fix` it still fixes                                                                                                                                  |
+| `--type-aware`          | Also run the rules that need types, as `bun lint --type-aware` does; `--no-type-aware` turns `[lint]`'s `typeAware` off                                                                                                                                        |
 | `--staged`              | Only the components staged in git                                                                                                                                                                                                                          |
 | `--changed[=<ref>]`     | Only the components that differ from `<ref>`, committed or not (default: the default branch)                                                                                                                                                               |
 | `--watch`               | Lint again each time a component or `bunfig.toml` changes                                                                                                                                                                                                  |
@@ -153,6 +155,14 @@ rules = { "svelte/require-each-key" = "error" }
 | `svelte/no-aria-hidden-on-focusable`       | error   | `aria-hidden="true"` on an element the keyboard can still reach                                                                                      |
 | `svelte/a11y`                              | error   | The Svelte compiler's a11y warnings, from [svelte-ast](https://github.com/metonym/svelte-ast)'s port of its checks                                   |
 | `svelte/compiler`                          | warn    | The compiler's other warnings, such as `css_unused_selector` and `state_referenced_locally`, from svelte-ast's port of Svelte 5's, without compiling |
+| `svelte/no-at-debug-tags`                  | warn    | A `{@debug}` tag, which logs values to the console                                                                                                     |
+| `svelte/no-inspect`                        | warn    | A `$inspect` call, which logs values to the console                                                                                                      |
+| `svelte/no-target-blank`                   | warn    | A `<a target="_blank">` without `rel="noopener noreferrer"`                                                                                            |
+| `svelte/no-dupe-on-directives`             | error   | An `on:` directive another repeats with the same handler                                                                                               |
+| `svelte/no-dupe-use-directives`            | error   | A `use:` directive another repeats with the same argument                                                                                              |
+| `svelte/no-dupe-else-if-blocks`            | error   | An `{#if}` / `{:else if}` condition a previous one in the chain repeats or covers, so the branch can never run                                          |
+| `svelte/no-top-level-browser-globals`      | warn    | `window`, `document` and the like read at a script's top level, outside a function or a `browser`/`typeof` guard: a server rendering the component has none |
+| `svelte/no-unused-svelte-ignore`           | warn    | A `svelte-ignore` code that silences no warning                                                                                                        |
 
 A severity is `"error"`, `"warn"` or `"off"`.
 `<!-- svelte-ignore code -->` silences a compiler warning as it does in
@@ -181,6 +191,8 @@ so the same code anywhere else is still reported:
 | `no-undef-init`    | `export let size = undefined`, an optional prop                                           |
 | `prefer-const`     | `let` for props from `$props()` and for `$derived`                                        |
 | `no-unused-vars`   | `$$Props`, `$$Events` and `$$Slots`                                                       |
+| `bun/no-side-effects-on-import` | A top-level call in the instance script, which runs per component, not on import; in a module script it stands |
+| `no-unsafe-*`, `restrict-plus-operands` | A report starting at a name the markup declares, a store, or a declarator a rune initializes: the module reaches it without the type Svelte knows |
 
 What the markup reads and writes counts too: a variable `bind:`
 writes isn't `prefer-const`, and an import only the markup uses
@@ -201,9 +213,9 @@ watcher.close();
 ```
 
 `lint` takes the CLI's options
-(`cwd`, `paths`, `staged`, `changed`, `fix`, `cache`)
-and returns each problem with its file, rule, severity, message,
-lines and columns, offsets and fix.
+(`cwd`, `paths`, `staged`, `changed`, `fix`, `fixSuggestions`,
+`typeAware`, `cache`) and returns each problem with its file, rule,
+severity, message, lines and columns, offsets, fix and suggestions.
 `watch` calls `onUpdate` with every watched component's problems:
 first with the template and a11y problems of what changed,
 then with `bun lint`'s.

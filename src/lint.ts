@@ -91,6 +91,10 @@ export interface Session {
   /** `--rule` values for `bun lint`. */
   scriptRules: string[];
   cache: Record<string, Entry>;
+  /** `--type-aware` / `--no-type-aware` for `bun lint`, if set. */
+  typeAware?: boolean;
+  /** A problem's first suggestion counts as its fix. */
+  fixSuggestions?: boolean;
 }
 
 // Throws for a `--rule` value svelte-lint can't apply, before any work.
@@ -100,7 +104,12 @@ export function checkRules(rules: readonly string[]): void {
 
 export function openSession(
   root: string,
-  options: { cache: boolean; rules?: readonly string[] } = { cache: true },
+  options: {
+    cache: boolean;
+    rules?: readonly string[];
+    typeAware?: boolean;
+    fixSuggestions?: boolean;
+  } = { cache: true },
 ): Session {
   const bunfigPath = join(root, "bunfig.toml");
   const bunfigText = existsSync(bunfigPath)
@@ -118,7 +127,13 @@ export function openSession(
   // The rules a run sets change its problems, so they're part of the key,
   // as is whether the SvelteKit rule is on by default.
   const key = cacheKey(
-    [bunfigText, ...(options.rules ?? []), kit ? "kit" : ""].join("\0"),
+    [
+      bunfigText,
+      ...(options.rules ?? []),
+      kit ? "kit" : "",
+      `typeAware=${options.typeAware ?? ""}`,
+      `fixSuggestions=${options.fixSuggestions ?? ""}`,
+    ].join("\0"),
   );
   return {
     bunfig,
@@ -126,6 +141,12 @@ export function openSession(
     scriptRules: script,
     key,
     cache: options.cache ? loadCache(root, key) : {},
+    ...(options.typeAware !== undefined && {
+      typeAware: options.typeAware,
+    }),
+    ...(options.fixSuggestions !== undefined && {
+      fixSuggestions: options.fixSuggestions,
+    }),
   };
 }
 
@@ -133,6 +154,10 @@ export interface LintOptions {
   cache: boolean;
   /** `--rule` values, `name: severity`, over bunfig.toml's. */
   rules?: readonly string[];
+  /** `--type-aware` / `--no-type-aware` for `bun lint`, if set. */
+  typeAware?: boolean;
+  /** A problem's first suggestion counts as its fix. */
+  fixSuggestions?: boolean;
   /** Reuse the config and cache of earlier runs. */
   session?: Session;
   /**
@@ -215,7 +240,10 @@ export async function lint(
     jobs.push({
       file,
       source: source ?? "",
-      compiler: rules["svelte/compiler"] !== "off",
+      // Unused-ignore compares against every warning, on or off.
+      compiler:
+        rules["svelte/compiler"] !== "off" ||
+        rules["svelte/no-unused-svelte-ignore"] !== "off",
     });
   }
 
@@ -255,6 +283,14 @@ export async function lint(
       components,
       n,
       extraRules,
+      {
+        ...(session.typeAware !== undefined && {
+          typeAware: session.typeAware,
+        }),
+        ...(session.fixSuggestions !== undefined && {
+          fixSuggestions: session.fixSuggestions,
+        }),
+      },
     );
     started.push(lintStarted);
   }

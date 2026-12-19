@@ -139,10 +139,19 @@ export async function lint(options: LintOptions = {}): Promise<LintResult> {
     staged: options.staged,
     changed: options.changed,
   });
-  const run = options.fix
-    ? (await import("./fix.ts")).lintAndFix
-    : (await import("./lint.ts")).lint;
-  const result = await run(root, files, { cache: options.cache ?? true });
+  const run =
+    options.fix || options.fixSuggestions
+      ? (await import("./fix.ts")).lintAndFix
+      : (await import("./lint.ts")).lint;
+  const result = await run(root, files, {
+    cache: options.cache ?? true,
+    ...(options.typeAware !== undefined && {
+      typeAware: options.typeAware,
+    }),
+    ...(options.fixSuggestions !== undefined && {
+      fixSuggestions: options.fixSuggestions,
+    }),
+  });
   const diagnostics = located(result.diagnostics, result.sources);
   return { root, files, skipped, diagnostics, ...count(diagnostics) };
 }
@@ -156,6 +165,9 @@ export async function watch(options: WatchOptions): Promise<Watcher> {
     files,
     paths,
     cache: options.cache ?? true,
+    ...(options.typeAware !== undefined && {
+      typeAware: options.typeAware,
+    }),
     onUpdate: ({ sources, diagnostics, ...update }) =>
       options.onUpdate({
         ...update,

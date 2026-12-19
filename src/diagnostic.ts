@@ -8,7 +8,14 @@ export interface Diagnostic {
   start: number;
   end: number;
   fix?: Fix;
+  /** Changes a reader may apply instead, as `bun lint` offers them. */
+  suggestions?: Suggestion[];
   help?: string;
+}
+
+interface Suggestion {
+  message: string;
+  fix: Fix;
 }
 
 export interface Fix {

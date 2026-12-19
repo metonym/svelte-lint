@@ -1,5 +1,5 @@
 import type { AST } from "svelte-ast";
-import { markupVisitorKeys, walk } from "svelte-ast/walk";
+import { forEachChild, markupVisitorKeys, walk } from "svelte-ast/walk";
 
 import type { Diagnostic, Fix } from "./diagnostic.ts";
 import { effectSelfUpdates } from "./effect-rules.ts";
@@ -26,6 +26,7 @@ interface TemplateRule {
   check(element: Element, context: Context): void;
   each?(block: AST.EachBlock, context: Context): void;
   htmlTag?(tag: AST.HtmlTag, context: Context): void;
+  debugTag?(tag: AST.DebugTag, context: Context): void;
   /** Called once per component, for a rule that reads its script. */
   component?(context: Context): void;
 }
@@ -82,6 +83,243 @@ function isFocusable(element: Element): boolean {
   if (name === "input")
     return staticValue(attribute(element, "type")) !== "hidden";
   return attribute(element, "contenteditable") != null;
+}
+
+// Spans and raw spellings are stripped, so two expressions written
+// differently compare as the same when they are the same.
+const SPANS = new Set(["start", "end", "loc", "raw"]);
+
+function shape(node: unknown): string {
+  const plain = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(plain);
+    if (typeof value === "object" && value !== null)
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([key]) => !SPANS.has(key))
+          .map(([key, entry]) => [key, plain(entry)]),
+      );
+    return value;
+  };
+  return JSON.stringify(plain(node)) ?? "";
+}
+
+/** The 1-based line `offset` is on. */
+const lineOf = (source: string, offset: number): number =>
+  source.slice(0, offset).split("\n").length;
+
+// Each directive of a duplicate pair is reported, as
+// eslint-plugin-svelte reports them, so neither looks original.
+function duplicateDirectives(
+  element: Element,
+  context: Context,
+  type: "OnDirective" | "UseDirective",
+  prefix: "on" | "use",
+): void {
+  const groups = new Map<
+    string,
+    { start: number; end: number; name: string }[]
+  >();
+  for (const attr of element.attributes) {
+    if (attr.type !== type) continue;
+    const key = `${attr.name}\n${attr.expression ? shape(attr.expression) : ""}`;
+    groups.set(key, [...(groups.get(key) ?? []), attr]);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const directive of group) {
+      const others = group
+        .filter((other) => other !== directive)
+        .map((other) => `L${lineOf(context.source, other.start)}`)
+        .join(", ");
+      context.report(
+        directive,
+        `This \`${prefix}:${directive.name}\` directive is the same and duplicate directives in ${others}.`,
+      );
+    }
+  }
+}
+
+// Terms, not atoms, so `a || b` covers a later `a` and `a` covers a
+// later `a && b`; anything else is one atom in one term.
+function conditionTerms(node: AST.SvelteNode): Set<string>[] {
+  if (node.type === "LogicalExpression" && node.operator === "||")
+    return [...conditionTerms(node.left), ...conditionTerms(node.right)];
+  if (node.type === "LogicalExpression" && node.operator === "&&") {
+    const joined: Set<string>[] = [];
+    for (const left of conditionTerms(node.left))
+      for (const right of conditionTerms(node.right))
+        joined.push(new Set([...left, ...right]));
+    return joined;
+  }
+  return [new Set([shape(node)])];
+}
+
+// A condition is covered when each of its terms contains a previous
+// term: it can only run where a previous branch already did.
+const covered = (condition: Set<string>[], previous: Set<string>[]): boolean =>
+  condition.every((term) =>
+    previous.some((prior) => [...prior].every((atom) => term.has(atom))),
+  );
+
+// Names a server has no value for, so reading one there throws.
+const BROWSER_GLOBALS = new Set([
+  "window",
+  "document",
+  "navigator",
+  "location",
+  "history",
+  "localStorage",
+  "sessionStorage",
+  "customElements",
+  "getComputedStyle",
+  "matchMedia",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+  "addEventListener",
+  "removeEventListener",
+  "alert",
+  "prompt",
+  "confirm",
+  "HTMLElement",
+  "Element",
+  "Node",
+  "MutationObserver",
+  "ResizeObserver",
+  "IntersectionObserver",
+]);
+
+// Top level only, since a function can wait for the browser while a
+// script's top level cannot: it runs when a server renders the
+// component, where these names are undefined.
+function topLevelBrowserGlobals(
+  program: AST.SvelteNode,
+  scopes: Context["emitted"]["scopes"],
+  report: Context["report"],
+): void {
+  const browserLocals = new Set<string>();
+  walk(program, {
+    enter(node) {
+      if (
+        node.type !== "ImportDeclaration" ||
+        node.source.value !== "$app/environment"
+      )
+        return;
+      for (const specifier of node.specifiers) {
+        if (
+          specifier.type === "ImportSpecifier" &&
+          specifier.imported.type === "Identifier" &&
+          specifier.imported.name === "browser"
+        )
+          browserLocals.add(specifier.local.name);
+      }
+    },
+  });
+
+  const guardsOf = (test: AST.SvelteNode): Set<string> => {
+    if (test.type === "Identifier" && browserLocals.has(test.name))
+      return new Set(BROWSER_GLOBALS);
+    if (test.type === "LogicalExpression" && test.operator === "&&")
+      return new Set([...guardsOf(test.left), ...guardsOf(test.right)]);
+    if (
+      test.type === "BinaryExpression" &&
+      (test.operator === "!==" || test.operator === "!=")
+    ) {
+      for (const [side, other] of [
+        [test.left, test.right],
+        [test.right, test.left],
+      ] as const) {
+        if (
+          side.type === "UnaryExpression" &&
+          side.operator === "typeof" &&
+          side.argument.type === "Identifier" &&
+          other.type === "Literal" &&
+          other.value === "undefined"
+        )
+          return new Set([side.argument.name]);
+      }
+    }
+    return new Set();
+  };
+
+  const visit = (node: AST.SvelteNode, guarded: ReadonlySet<string>): void => {
+    if (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "ImportDeclaration" ||
+      node.type === "BreakStatement" ||
+      node.type === "ContinueStatement"
+    )
+      return;
+    if (node.type === "Identifier") {
+      if (
+        BROWSER_GLOBALS.has(node.name) &&
+        !guarded.has(node.name) &&
+        !scopes.bindingOf(node)
+      )
+        report(
+          node,
+          `\`${node.name}\` is a browser global, so it throws during server rendering.`,
+          undefined,
+          "Use it in `onMount` or an `$effect`, or guard it with `browser` from `$app/environment`.",
+        );
+      return;
+    }
+    // `typeof window` itself is safe, and is the usual guard.
+    if (node.type === "UnaryExpression") {
+      if (node.operator === "typeof" && node.argument.type === "Identifier")
+        return;
+      visit(node.argument, guarded);
+      return;
+    }
+    if (node.type === "IfStatement") {
+      visit(node.test, guarded);
+      const extra = guardsOf(node.test);
+      visit(
+        node.consequent,
+        extra.size > 0 ? new Set([...guarded, ...extra]) : guarded,
+      );
+      if (node.alternate) visit(node.alternate, guarded);
+      return;
+    }
+    if (node.type === "MemberExpression") {
+      visit(node.object, guarded);
+      if (node.computed) visit(node.property, guarded);
+      return;
+    }
+    if (node.type === "Property") {
+      visit(node.value, guarded);
+      if (node.computed) visit(node.key, guarded);
+      return;
+    }
+    if (
+      node.type === "ExportNamedDeclaration" ||
+      node.type === "ExportAllDeclaration"
+    ) {
+      if ("declaration" in node && node.declaration)
+        visit(node.declaration, guarded);
+      return;
+    }
+    if (node.type === "LabeledStatement") {
+      visit(node.body, guarded);
+      return;
+    }
+    if (node.type.startsWith("TS")) return;
+    forEachChild(node, (child, key) => {
+      if (
+        key === "label" ||
+        key === "specifiers" ||
+        key === "source" ||
+        key === "typeAnnotation" ||
+        key === "typeParameters" ||
+        key === "typeArguments" ||
+        key === "implements"
+      )
+        return;
+      visit(child, guarded);
+    });
+  };
+  visit(program, new Set());
 }
 
 /** Rules for the markup, which a linter for JavaScript can't see. */
@@ -215,12 +453,156 @@ export const templateRules: Record<string, TemplateRule> = {
       );
     },
   },
+  "svelte/no-at-debug-tags": {
+    description: "Remove `{@debug}` tags: they log values to the console.",
+    level: "warn",
+    check() {},
+    debugTag(tag, context) {
+      context.report(tag, "Unexpected `{@debug}`.");
+    },
+  },
+  "svelte/no-inspect": {
+    description: "Remove `$inspect` calls: they log values to the console.",
+    level: "warn",
+    check() {},
+    component(context) {
+      const { scopes } = context.emitted;
+      for (const script of [
+        context.emitted.ast.module,
+        context.emitted.ast.instance,
+      ]) {
+        if (!script) continue;
+        // A binding named `$inspect` would be the app's, not the rune.
+        const scope =
+          script === context.emitted.ast.module
+            ? scopes.module
+            : scopes.instance;
+        walk(script.content, {
+          enter(node) {
+            if (
+              node.type !== "CallExpression" ||
+              node.callee.type !== "Identifier"
+            )
+              return;
+            if (
+              node.callee.name === "$inspect" &&
+              scope?.get("$inspect") === null
+            )
+              context.report(
+                node.callee,
+                "`$inspect` logs values to the console.",
+              );
+          },
+        });
+      }
+    },
+  },
+  "svelte/no-target-blank": {
+    description:
+      'Give a link that opens a new tab `rel="noopener noreferrer"`.',
+    level: "warn",
+    check(element, context) {
+      if (element.type !== "RegularElement") return;
+      const name = element.name.toLowerCase();
+      if (name !== "a" && name !== "area") return;
+      const target = attribute(element, "target");
+      const value = staticValue(target);
+      if (
+        !target ||
+        typeof value !== "string" ||
+        value.toLowerCase() !== "_blank"
+      )
+        return;
+      // A spread may pass a `rel`, and a computed one may hold a token.
+      if (hasSpread(element)) return;
+      const relAttr = attribute(element, "rel");
+      const rel = staticValue(relAttr);
+      if (rel === undefined && relAttr) return;
+      const tokens =
+        typeof rel === "string" ? rel.toLowerCase().split(/\s+/) : [];
+      if (!tokens.includes("noopener") || !tokens.includes("noreferrer"))
+        context.report(
+          target,
+          'Using target="_blank" without rel="noopener noreferrer" is a security risk.',
+        );
+    },
+  },
+  "svelte/no-dupe-on-directives": {
+    description: "Don't repeat an `on:` directive with the same handler.",
+    check(element, context) {
+      duplicateDirectives(element, context, "OnDirective", "on");
+    },
+  },
+  "svelte/no-dupe-use-directives": {
+    description: "Don't repeat a `use:` directive with the same argument.",
+    check(element, context) {
+      duplicateDirectives(element, context, "UseDirective", "use");
+    },
+  },
+  "svelte/no-dupe-else-if-blocks": {
+    description: "Remove an `{:else if}` a previous condition already covers.",
+    check() {},
+    component(context) {
+      const claimed = new Set<AST.IfBlock>();
+      walk(
+        context.emitted.ast.fragment,
+        {
+          enter(node) {
+            if (node.type !== "IfBlock" || claimed.has(node)) return;
+            const previous: Set<string>[] = [];
+            let block: AST.IfBlock | null = node;
+            while (block) {
+              claimed.add(block);
+              const terms = conditionTerms(block.test);
+              if (previous.length > 0 && covered(terms, previous))
+                context.report(
+                  block.test,
+                  "This branch can never execute. Its condition is a duplicate or covered by previous conditions in the `{#if}` / `{:else if}` chain.",
+                );
+              previous.push(...terms);
+              // An else-if is the one IfBlock in the alternate fragment.
+              const only: AST.SvelteNode | undefined =
+                block.alternate?.nodes.length === 1
+                  ? block.alternate.nodes[0]
+                  : undefined;
+              block = only?.type === "IfBlock" ? only : null;
+            }
+          },
+        },
+        markupVisitorKeys,
+      );
+    },
+  },
+  "svelte/no-top-level-browser-globals": {
+    description:
+      "Don't read a browser global at the top level: a server rendering the component has none.",
+    level: "warn",
+    check() {},
+    component(context) {
+      for (const script of [
+        context.emitted.ast.module,
+        context.emitted.ast.instance,
+      ])
+        if (script)
+          topLevelBrowserGlobals(
+            script.content,
+            context.emitted.scopes,
+            (node, message, fix, help) =>
+              context.report(node, message, fix, help),
+          );
+    },
+  },
+  // Its problems come from analyze.ts, which compares the warnings a
+  // component gives with and without its `svelte-ignore` comments.
+  "svelte/no-unused-svelte-ignore": {
+    description: "Remove a `svelte-ignore` code that silences no warning.",
+    level: "warn",
+    check() {},
+  },
 };
 
-/**
- * Runs the template rules that are on, `severity` by name, over
- * one component.
- */
+// Only the rules a run turned on run, so a rule the config set to
+// `off` costs no walk of the markup.
 export function lintTemplate(
   file: string,
   source: string,
@@ -267,6 +649,9 @@ export function lintTemplate(
         } else if (node.type === "HtmlTag") {
           for (const { rule, context } of contexts)
             rule.htmlTag?.(node, context);
+        } else if (node.type === "DebugTag") {
+          for (const { rule, context } of contexts)
+            rule.debugTag?.(node, context);
         }
       },
     },

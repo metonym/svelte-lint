@@ -99,6 +99,17 @@ export function report(
           ...(m.fix
             ? { fix: { range: [m.fix.start, m.fix.end], text: m.fix.text } }
             : {}),
+          ...(m.suggestions
+            ? {
+                suggestions: m.suggestions.map((s) => ({
+                  desc: s.message,
+                  fix: {
+                    range: [s.fix.start, s.fix.end],
+                    text: s.fix.text,
+                  },
+                })),
+              }
+            : {}),
         })),
       })),
     );

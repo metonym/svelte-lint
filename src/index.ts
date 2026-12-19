@@ -6,6 +6,7 @@ export type {
   LintOptions,
   LintResult,
   Skipped,
+  Suggestion,
   SvelteLintErrorCode,
   SvelteLintErrorKind,
   WatchOptions,

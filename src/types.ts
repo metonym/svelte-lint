@@ -13,6 +13,12 @@ export interface Fix {
   text: string;
 }
 
+/** One offered change, such as `void` for a floating promise. */
+export interface Suggestion {
+  message: string;
+  fix: Fix;
+}
+
 /** A problem in a component. */
 export interface Diagnostic {
   /** The component, relative to the project root. */
@@ -35,6 +41,8 @@ export interface Diagnostic {
   start: number;
   end: number;
   fix?: Fix;
+  /** Changes a reader may apply instead, as `bun lint` offers them. */
+  suggestions?: Suggestion[];
   /** How to fix it, when the message doesn't say. */
   help?: string;
 }
@@ -56,6 +64,16 @@ export interface LintOptions {
   changed?: string | true;
   /** Apply the fixes, and lint the fixed components again, up to 10 times. */
   fix?: boolean;
+  /**
+   * Apply each problem's first suggestion where it has no fix, as
+   * `bun lint --fix-suggestions` does. Implies `fix` in the CLI.
+   */
+  fixSuggestions?: boolean;
+  /**
+   * Also run the rules that need types, as `bun lint --type-aware` does.
+   * Default: `[lint]`'s `typeAware` in `bunfig.toml`.
+   */
+  typeAware?: boolean;
   /**
    * Keep each component's problems in `node_modules/.cache/svelte-lint`,
    * and lint only the ones that changed. Default `true`.

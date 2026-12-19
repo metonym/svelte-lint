@@ -1,5 +1,6 @@
 import { ParseError } from "svelte-ast";
 import { a11yWarnings } from "svelte-ast/a11y";
+import { markupVisitorKeys, walk } from "svelte-ast/walk";
 import { compilerWarnings as portedWarnings } from "svelte-ast/warnings";
 
 import type { Diagnostic } from "./diagnostic.ts";
@@ -105,6 +106,7 @@ export function analyze({ file, source, compiler = false }: Job): Analysis {
       },
     };
   }
+  const found = warnings(emitted, { compiler, full, source, file });
   return {
     file,
     module: {
@@ -114,8 +116,12 @@ export function analyze({ file, source, compiler = false }: Job): Analysis {
       segments: emitted.segments,
       facts: facts(emitted),
     },
-    template: lintTemplate(file, source, emitted, ALL_RULES),
-    ...warnings(emitted, { compiler, full, source, file }),
+    template: [
+      ...lintTemplate(file, source, emitted, ALL_RULES),
+      ...found.unused,
+    ],
+    a11y: found.a11y,
+    ...(found.compiler && { compiler: found.compiler }),
   };
 }
 
@@ -132,11 +138,16 @@ function warnings(
     source,
     file,
   }: { compiler: boolean; full: boolean; source: string; file: string },
-): { a11y: CompilerWarning[]; compiler?: CompilerWarning[] } {
+): {
+  a11y: CompilerWarning[];
+  compiler?: CompilerWarning[];
+  unused: Diagnostic[];
+} {
   if (!compiler || !full) {
     return {
       a11y: a11yWarnings(emitted.ast, { runes: emitted.runes }),
       ...(compiler && { compiler: [] }),
+      unused: [],
     };
   }
   const all = portedWarnings(emitted.ast, {
@@ -148,5 +159,209 @@ function warnings(
   return {
     a11y: all.filter((w) => w.code.startsWith("a11y_")),
     compiler: all.filter((w) => !w.code.startsWith("a11y_")),
+    unused: unusedIgnores(emitted, all, source, file),
   };
+}
+
+// A legacy spelling must match the warning it silences, so the codes
+// Svelte 5 renamed besides `-` to `_` are listed here.
+const RENAMED: Record<string, string> = {
+  "non-top-level-reactive-declaration":
+    "reactive_declaration_invalid_placement",
+  "module-script-reactive-declaration": "reactive_declaration_module_script",
+  "empty-block": "block_empty",
+  "avoid-is": "attribute_avoid_is",
+  "invalid-html-attribute": "attribute_invalid_property_name",
+  "a11y-structure": "a11y_figcaption_parent",
+  "illegal-attribute-character": "attribute_illegal_colon",
+  "invalid-rest-eachblock-binding": "bind_invalid_each_rest",
+  "unused-export-let": "export_let_unused",
+};
+
+// Every warning code Svelte 5 warns with starts with one of these, so a
+// legacy comment's other words are prose, not codes.
+const CODE_PREFIXES = [
+  "a11y_",
+  "attribute_",
+  "await_",
+  "bidirectional_",
+  "bind_",
+  "binding_",
+  "block_",
+  "component_",
+  "css_",
+  "custom_",
+  "element_",
+  "event_",
+  "export_",
+  "hydration_",
+  "legacy_",
+  "node_",
+  "non_",
+  "options_",
+  "ownership_",
+  "perf_",
+  "reactive_",
+  "script_",
+  "slot_",
+  "state_",
+  "store_",
+  "svelte_",
+  "unknown_",
+];
+
+// Warnings `parse` records on its AST, which a copy of the AST loses:
+// a code naming one of these can't be told from unused here.
+const RECORDED = new Set([
+  "element_implicitly_closed",
+  "svelte_element_invalid_this",
+]);
+
+interface IgnoreToken {
+  text: string;
+  start: number;
+  end: number;
+  used: boolean;
+}
+
+const matchesCode = (token: string, code: string, runes: boolean): boolean =>
+  token === code ||
+  (!runes &&
+    (RENAMED[token] === code ||
+      token === code.replaceAll("_", "-") ||
+      token.replaceAll("-", "_") === code));
+
+function stripComments(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (let i = node.length - 1; i >= 0; i--) {
+      const child: unknown = node[i];
+      if (
+        typeof child === "object" &&
+        child !== null &&
+        Reflect.get(child, "type") === "Comment"
+      )
+        node.splice(i, 1);
+      else stripComments(child);
+    }
+  } else if (typeof node === "object" && node !== null) {
+    for (const child of Object.values(node)) stripComments(child);
+  }
+}
+
+// The ported warnings apply `svelte-ignore` comments internally, so
+// the silenced ones are only visible by diffing against a copy of the
+// AST without its comments. In runes mode a code Svelte does not
+// recognize already has Svelte's own warning, so it is not twice.
+function unusedIgnores(
+  emitted: ReturnType<typeof emit>,
+  kept: CompilerWarning[],
+  source: string,
+  file: string,
+): Diagnostic[] {
+  if (!source.includes("svelte-ignore")) return [];
+  const { runes } = emitted;
+  const comments: { end: number; tokens: IgnoreToken[] }[] = [];
+  walk(
+    emitted.ast.fragment,
+    {
+      enter(node) {
+        if (node.type !== "Comment") return;
+        const data = node.data;
+        const head = /^\s*svelte-ignore\s/.exec(data);
+        if (!head) return;
+        const rest = data.slice(head[0].length);
+        const base = node.start + 4 + head[0].length;
+        const tokens: IgnoreToken[] = [];
+        if (runes) {
+          for (const found of rest.matchAll(/([\w$-]+)(,)?/g)) {
+            const text = found[1] ?? "";
+            tokens.push({
+              text,
+              start: base + found.index,
+              end: base + found.index + text.length,
+              used: false,
+            });
+            if (!found[2]) break;
+          }
+        } else {
+          for (const found of rest.matchAll(/[\w$-]+/g)) {
+            tokens.push({
+              text: found[0],
+              start: base + found.index,
+              end: base + found.index + found[0].length,
+              used: false,
+            });
+          }
+        }
+        if (tokens.length > 0) comments.push({ end: node.end, tokens });
+      },
+    },
+    markupVisitorKeys,
+  );
+  if (comments.length === 0) return [];
+
+  const clone = structuredClone(emitted.ast);
+  stripComments(clone);
+  const every = portedWarnings(clone, {
+    source,
+    filename: file,
+    runes,
+    a11y: true,
+  });
+  const remaining = new Map<string, number>();
+  for (const warning of kept) {
+    const key = `${warning.code}\0${warning.start}\0${warning.end}`;
+    remaining.set(key, (remaining.get(key) ?? 0) + 1);
+  }
+  for (const warning of every) {
+    const key = `${warning.code}\0${warning.start}\0${warning.end}`;
+    const left = remaining.get(key) ?? 0;
+    if (left > 0) {
+      remaining.set(key, left - 1);
+      continue;
+    }
+    // So each silenced warning credits the nearest comment above it
+    // naming its code, not a farther one governing other nodes.
+    let best: IgnoreToken | undefined;
+    let bestEnd = -1;
+    for (const comment of comments) {
+      if (comment.end > warning.start || comment.end <= bestEnd) continue;
+      const token = comment.tokens.find((t) =>
+        matchesCode(t.text, warning.code, runes),
+      );
+      if (token) {
+        best = token;
+        bestEnd = comment.end;
+      }
+    }
+    if (best) best.used = true;
+  }
+
+  const unknown = kept.filter((w) => w.code === "unknown_code");
+  const diagnostics: Diagnostic[] = [];
+  for (const comment of comments) {
+    for (const token of comment.tokens) {
+      if (token.used) continue;
+      if ([...RECORDED].some((code) => matchesCode(token.text, code, runes)))
+        continue;
+      if (runes) {
+        if (!token.text.includes("_")) continue;
+        if (unknown.some((w) => w.start <= token.start && token.end <= w.end))
+          continue;
+      } else {
+        const renamed = RENAMED[token.text] ?? token.text.replaceAll("-", "_");
+        if (!CODE_PREFIXES.some((prefix) => renamed.startsWith(prefix)))
+          continue;
+      }
+      diagnostics.push({
+        file,
+        rule: "svelte/no-unused-svelte-ignore",
+        severity: "error",
+        message: `\`svelte-ignore\` code \`${token.text}\` silences no warning.`,
+        start: token.start,
+        end: token.end,
+      });
+    }
+  }
+  return diagnostics;
 }
