@@ -161,7 +161,7 @@ rules = { "svelte/require-each-key" = "error" }
 | `svelte/no-dupe-on-directives`             | error   | An `on:` directive another repeats with the same handler                                                                                               |
 | `svelte/no-dupe-use-directives`            | error   | A `use:` directive another repeats with the same argument                                                                                              |
 | `svelte/no-dupe-else-if-blocks`            | error   | An `{#if}` / `{:else if}` condition a previous one in the chain repeats or covers, so the branch can never run                                          |
-| `svelte/no-top-level-browser-globals`      | warn    | `window`, `document` and the like read at a script's top level, outside a function or a `browser`/`typeof` guard: a server rendering the component has none |
+| `svelte/no-top-level-browser-globals`      | off     | `window`, `document` and the like read at a script's top level, outside a function or a `browser`/`typeof` guard: a server rendering the component has none. Off by default, as upstream's recommended set has it out; turn it on with `warn` |
 | `svelte/no-unused-svelte-ignore`           | warn    | A `svelte-ignore` code that silences no warning                                                                                                        |
 
 A severity is `"error"`, `"warn"` or `"off"`.

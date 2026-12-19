@@ -22,7 +22,7 @@ interface Context {
 interface TemplateRule {
   description: string;
   /** Its default severity; `error` unless set. */
-  level?: "warn";
+  level?: "warn" | "off";
   check(element: Element, context: Context): void;
   each?(block: AST.EachBlock, context: Context): void;
   htmlTag?(tag: AST.HtmlTag, context: Context): void;
@@ -235,7 +235,11 @@ function topLevelBrowserGlobals(
           other.type === "Literal" &&
           other.value === "undefined"
         )
-          return new Set([side.argument.name]);
+          // With no `window` there is no browser at all, so nothing
+          // else in the block can run either.
+          return side.argument.name === "window"
+            ? new Set(BROWSER_GLOBALS)
+            : new Set([side.argument.name]);
       }
     }
     return new Set();
@@ -576,7 +580,9 @@ export const templateRules: Record<string, TemplateRule> = {
   "svelte/no-top-level-browser-globals": {
     description:
       "Don't read a browser global at the top level: a server rendering the component has none.",
-    level: "warn",
+    // Off by default, as upstream's recommended set has it out: test
+    // fixtures and client-only apps read globals on purpose.
+    level: "off",
     check() {},
     component(context) {
       for (const script of [
