@@ -163,6 +163,9 @@ rules = { "svelte/require-each-key" = "error" }
 | `svelte/no-dupe-else-if-blocks`            | error   | An `{#if}` / `{:else if}` condition a previous one in the chain repeats or covers, so the branch can never run                                          |
 | `svelte/no-top-level-browser-globals`      | off     | `window`, `document` and the like read at a script's top level, outside a function or a `browser`/`typeof` guard: a server rendering the component has none. Off by default, as upstream's recommended set has it out; turn it on with `warn` |
 | `svelte/no-unused-svelte-ignore`           | warn    | A `svelte-ignore` code that silences no warning                                                                                                        |
+| `svelte/no-object-in-text-mustaches`       | error   | An object rendered as text, which prints `[object Object]`: an object literal, a variable an object initializes, or a `$state` object. Objects in attributes and spreads are left out |
+| `svelte/no-dom-manipulating`               | warn    | A write or mutating call on a `bind:this` element from script (`innerHTML`, `style.x`, `classList.add`, …), which fights the rendering Svelte owns     |
+| `svelte/no-dupe-style-properties`          | error   | A CSS property set twice in one `<style>` block or `style` attribute, so the earlier value never applies. Consecutive fallback pairs are left out        |
 
 A severity is `"error"`, `"warn"` or `"off"`.
 `<!-- svelte-ignore code -->` silences a compiler warning as it does in

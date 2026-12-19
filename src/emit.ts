@@ -334,10 +334,19 @@ function hasAwait(node: Node): boolean {
 /**
  * Turns `source`, a component, into a module for `bun lint`. The module
  * copies the scripts as text, so the AST needs neither the CSS nor the
- * comments, unless `full`: the compiler's warnings read both.
+ * comments, unless `full`: the compiler's warnings read both. A caller
+ * that needs only one passes it alone.
  */
-export function emit(source: string, full = false): Emitted {
-  const ast = parse(source, { css: full, comments: full });
+export function emit(
+  source: string,
+  full: boolean | { css?: boolean; comments?: boolean } = false,
+): Emitted {
+  const parsed =
+    typeof full === "boolean" ? { css: full, comments: full } : full;
+  const ast = parse(source, {
+    css: parsed.css ?? false,
+    comments: parsed.comments ?? false,
+  });
   const scopes = analyzeScopes(ast);
   const runes = isRunesMode(source);
   const scriptNodes = [ast.module, ast.instance].filter((s) => s != null);

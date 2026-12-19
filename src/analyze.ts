@@ -62,9 +62,10 @@ const ALL_RULES = Object.fromEntries(
 
 /**
  * Parses `source` with its CSS and comments when the compiler's warnings
- * need them. If its CSS doesn't parse, as `<style lang="scss">` doesn't,
- * Svelte fails to compile it too, so it has no such warnings, and the
- * rest is linted as without them.
+ * need them, and with its CSS alone when it has a `<style>` for the
+ * style rules to read. If its CSS doesn't parse, as `<style
+ * lang="scss">` doesn't, Svelte fails to compile it too, so it has no
+ * such warnings, and the rest is linted as without them.
  */
 function emitFor(
   source: string,
@@ -73,6 +74,13 @@ function emitFor(
   if (compiler) {
     try {
       return { emitted: emit(source, true), full: true };
+    } catch (error) {
+      if (!(error instanceof ParseError)) throw error;
+    }
+  }
+  if (source.includes("<style")) {
+    try {
+      return { emitted: emit(source, { css: true }), full: false };
     } catch (error) {
       if (!(error instanceof ParseError)) throw error;
     }

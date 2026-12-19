@@ -1,4 +1,4 @@
-import type { AST } from "svelte-ast";
+import type { AST, Binding } from "svelte-ast";
 import { forEachChild, markupVisitorKeys, walk } from "svelte-ast/walk";
 
 import type { Diagnostic, Fix } from "./diagnostic.ts";
@@ -27,6 +27,8 @@ interface TemplateRule {
   each?(block: AST.EachBlock, context: Context): void;
   htmlTag?(tag: AST.HtmlTag, context: Context): void;
   debugTag?(tag: AST.DebugTag, context: Context): void;
+  /** Expression tags in text content, never in attributes. */
+  expressionTag?(tag: AST.ExpressionTag, context: Context): void;
   /** Called once per component, for a rule that reads its script. */
   component?(context: Context): void;
 }
@@ -331,6 +333,189 @@ function topLevelBrowserGlobals(
   visit(program, new Set());
 }
 
+// Only the forms that must be objects: a call may return a
+// string, and a variable may be reassigned one later on.
+function rendersAsObject(
+  node: AST.SvelteNode,
+  scopes: Context["emitted"]["scopes"],
+): boolean {
+  let expr: AST.SvelteNode = node;
+  while (
+    expr.type === "TSAsExpression" ||
+    expr.type === "TSSatisfiesExpression" ||
+    expr.type === "TSNonNullExpression" ||
+    expr.type === "TSInstantiationExpression"
+  )
+    expr = expr.expression;
+  if (expr.type === "ObjectExpression") return true;
+  if (expr.type !== "Identifier") return false;
+  const binding = scopes.bindingOf(expr);
+  const initial = binding?.initial;
+  if (initial?.type === "ObjectExpression") return true;
+  return (
+    initial?.type === "CallExpression" &&
+    initial.arguments[0]?.type === "ObjectExpression" &&
+    (binding?.rune === "$state" || binding?.rune === "$state.raw")
+  );
+}
+
+// Expression tags in attributes and directives render into the
+// attribute, not the text, so only a tag among an element's
+// children is text content.
+const IN_ATTRIBUTE = new Set([
+  "Attribute",
+  "SpreadAttribute",
+  "OnDirective",
+  "BindDirective",
+  "UseDirective",
+  "ClassDirective",
+  "StyleDirective",
+  "AnimateDirective",
+  "LetDirective",
+]);
+
+// Properties and calls that write to an element in ways Svelte
+// also manages, so a script writing through `bind:this` fights it.
+const DOM_WRITES = new Set([
+  "innerHTML",
+  "outerHTML",
+  "textContent",
+  "innerText",
+  "className",
+]);
+const DOM_CALLS = new Set([
+  "append",
+  "appendChild",
+  "prepend",
+  "insertBefore",
+  "replaceChild",
+  "replaceChildren",
+  "removeChild",
+  "remove",
+  "setAttribute",
+  "setAttributeNS",
+  "removeAttribute",
+  "toggleAttribute",
+  "before",
+  "after",
+  "replaceWith",
+]);
+const CLASS_LIST_CALLS = new Set(["add", "remove", "toggle", "replace"]);
+
+// Through member chains and assertions, since a write may
+// hide behind either.
+function rootBinding(
+  node: AST.SvelteNode,
+  scopes: Context["emitted"]["scopes"],
+): Binding | null {
+  let current: AST.SvelteNode = node;
+  for (;;) {
+    if (current.type === "MemberExpression") {
+      current = current.object;
+      continue;
+    }
+    if (
+      current.type === "TSAsExpression" ||
+      current.type === "TSSatisfiesExpression" ||
+      current.type === "TSNonNullExpression" ||
+      current.type === "TSInstantiationExpression"
+    ) {
+      current = current.expression;
+      continue;
+    }
+    break;
+  }
+  return current.type === "Identifier" ? scopes.bindingOf(current) : null;
+}
+
+const memberName = (node: AST.SvelteNode): string | undefined =>
+  node.type === "MemberExpression" &&
+  !node.computed &&
+  node.property.type === "Identifier"
+    ? node.property.name
+    : undefined;
+
+const CSS_VALUE = (value: string): string =>
+  value.trim().replace(/\s+/gu, " ").toLowerCase();
+
+interface CssProperty {
+  property: string;
+  value: string;
+}
+
+// Which declarations repeat a property, by index. A consecutive
+// pair with different values is a fallback chain (`display:
+// -webkit-box; display: flex`), which is how CSS writes one, so
+// it stands; custom properties accept any value, so a repeat of
+// one is always dead.
+function repeatedProperties(
+  declarations: readonly CssProperty[],
+  consecutive: readonly boolean[],
+): number[] {
+  const seen = new Map<string, { value: string; index: number }>();
+  const repeated: number[] = [];
+  let index = 0;
+  for (const { property, value } of declarations) {
+    const key = property.trim().toLowerCase();
+    if (key.length > 0) {
+      const prior = seen.get(key);
+      if (prior) {
+        const fallback =
+          consecutive[index] &&
+          prior.index === index - 1 &&
+          CSS_VALUE(prior.value) !== CSS_VALUE(value);
+        if (!fallback || key.startsWith("--")) repeated.push(index);
+      }
+      seen.set(key, { value, index });
+    }
+    index++;
+  }
+  return repeated;
+}
+
+const REPEATED = (property: string): string =>
+  `\`${property}\` is set twice in one block, so the earlier value never applies.`;
+
+type CssReport = (
+  node: { start: number; end: number },
+  property: string,
+) => void;
+
+function scanCssBlock(
+  children: AST.CSS.Block["children"],
+  report: CssReport,
+): void {
+  const declarations: { node: AST.CSS.Declaration; child: number }[] = [];
+  for (const [index, child] of children.entries())
+    if (child.type === "Declaration")
+      declarations.push({ node: child, child: index });
+  const consecutive: boolean[] = [];
+  let priorChild = -1;
+  for (const entry of declarations) {
+    consecutive.push(priorChild >= 0 && entry.child === priorChild + 1);
+    priorChild = entry.child;
+  }
+  for (const index of repeatedProperties(
+    declarations.map((entry) => entry.node),
+    consecutive,
+  )) {
+    const entry = declarations[index];
+    if (entry) report(entry.node, entry.node.property);
+  }
+}
+
+function scanCss(node: AST.CSS.Node, report: CssReport): void {
+  if (node.type === "Block") {
+    scanCssBlock(node.children, report);
+    for (const child of node.children)
+      if (child.type !== "Declaration") scanCss(child, report);
+  } else if (node.type === "Rule" || node.type === "Atrule") {
+    if (node.block) scanCss(node.block, report);
+  } else if (node.type === "StyleSheet") {
+    for (const child of node.children) scanCss(child, report);
+  }
+}
+
 /** Rules for the markup, which a linter for JavaScript can't see. */
 export const templateRules: Record<string, TemplateRule> = {
   "svelte/no-effect-self-update": {
@@ -612,6 +797,175 @@ export const templateRules: Record<string, TemplateRule> = {
           );
     },
   },
+  "svelte/no-object-in-text-mustaches": {
+    description: "Don't render an object as text: it prints `[object Object]`.",
+    check() {},
+    expressionTag(tag, context) {
+      if (rendersAsObject(tag.expression, context.emitted.scopes))
+        context.report(
+          tag.expression,
+          "This renders an object as text, which prints `[object Object]`.",
+          undefined,
+          "Render one of its properties, or `JSON.stringify` it.",
+        );
+    },
+  },
+  "svelte/no-dom-manipulating": {
+    description:
+      "Don't write to a `bind:this` element from script: Svelte owns it.",
+    level: "warn",
+    check() {},
+    component(context) {
+      if (!context.source.includes("bind:this")) return;
+      const { ast, scopes } = context.emitted;
+      const refs = new Set<Binding>();
+      walk(
+        ast.fragment,
+        {
+          enter(node) {
+            if (node.type !== "RegularElement" && node.type !== "SvelteElement")
+              return;
+            for (const attr of node.attributes) {
+              if (
+                attr.type !== "BindDirective" ||
+                attr.name !== "this" ||
+                attr.expression?.type !== "Identifier"
+              )
+                continue;
+              const binding = scopes.bindingOf(attr.expression);
+              if (binding) refs.add(binding);
+            }
+          },
+        },
+        markupVisitorKeys,
+      );
+      if (refs.size === 0) return;
+      const names = [...refs].map((binding) => binding.name);
+      for (const script of [ast.module, ast.instance]) {
+        if (!script) continue;
+        // A script that never names a bound ref cannot write one.
+        const text = context.source.slice(
+          script.content.start,
+          script.content.end,
+        );
+        if (!names.some((name) => text.includes(name))) continue;
+        walk(script.content, {
+          enter(node) {
+            const report = (
+              target: { start: number; end: number },
+              binding: Binding,
+            ) =>
+              context.report(
+                target,
+                `Don't write to \`${binding.name}\`: Svelte owns the element, bound with \`bind:this\`.`,
+                undefined,
+                "Keep the value in state and let Svelte render it, or use a `use:` action for imperative layout.",
+              );
+            if (
+              node.type === "AssignmentExpression" &&
+              node.left.type === "MemberExpression"
+            ) {
+              const binding = rootBinding(node.left, scopes);
+              if (!binding || !refs.has(binding)) return;
+              const written = memberName(node.left);
+              const viaStyle = memberName(node.left.object) === "style";
+              if (
+                viaStyle ||
+                (node.left.object.type === "Identifier" &&
+                  written !== undefined &&
+                  DOM_WRITES.has(written))
+              )
+                report(node, binding);
+              return;
+            }
+            if (
+              node.type !== "CallExpression" ||
+              node.callee.type !== "MemberExpression" ||
+              node.callee.computed
+            )
+              return;
+            const method = memberName(node.callee);
+            if (method === undefined) return;
+            const binding = rootBinding(node.callee, scopes);
+            if (!binding || !refs.has(binding)) return;
+            const viaClassList = memberName(node.callee.object) === "classList";
+            if (
+              viaClassList
+                ? CLASS_LIST_CALLS.has(method)
+                : DOM_CALLS.has(method)
+            )
+              report(node, binding);
+          },
+        });
+      }
+    },
+  },
+  "svelte/no-dupe-style-properties": {
+    description:
+      "Don't set a CSS property twice in one block: the later value wins.",
+    check(element, context) {
+      if (element.type !== "RegularElement") return;
+      const style = attribute(element, "style");
+      if (!style || style.value === true) return;
+      const parts = Array.isArray(style.value) ? style.value : [style.value];
+      const first = parts[0];
+      if (!first || parts.some((part) => part.type !== "Text")) return;
+      const text = parts
+        .map((part) => context.source.slice(part.start, part.end))
+        .join("");
+      const base = first.start;
+      const declarations: (CssProperty & { at: number })[] = [];
+      const consecutive: boolean[] = [];
+      let previous = false;
+      let at = 0;
+      for (const segment of text.split(";")) {
+        const colon = segment.indexOf(":");
+        const trimmed = segment.trim();
+        if (colon > 0 && trimmed.length > 0) {
+          declarations.push({
+            property: segment.slice(0, colon),
+            value: segment.slice(colon + 1),
+            at: at + (segment.length - segment.trimStart().length),
+          });
+          consecutive.push(previous);
+          previous = true;
+        } else {
+          previous = false;
+        }
+        at += segment.length + 1;
+      }
+      for (const index of repeatedProperties(declarations, consecutive)) {
+        const declaration = declarations[index];
+        if (!declaration) continue;
+        context.report(
+          {
+            start: base + declaration.at,
+            end:
+              base +
+              declaration.at +
+              declaration.property.trim().length +
+              1 +
+              declaration.value.length,
+          },
+          REPEATED(declaration.property.trim()),
+          undefined,
+          "Remove the earlier declaration.",
+        );
+      }
+    },
+    component(context) {
+      const { css } = context.emitted.ast;
+      if (css)
+        scanCss(css, (node, property) =>
+          context.report(
+            node,
+            REPEATED(property),
+            undefined,
+            "Remove the earlier declaration.",
+          ),
+        );
+    },
+  },
   // Its problems come from analyze.ts, which compares the warnings a
   // component gives with and without its `svelte-ignore` comments.
   "svelte/no-unused-svelte-ignore": {
@@ -654,10 +1008,19 @@ export function lintTemplate(
     return { rule, context };
   });
   for (const { rule, context } of contexts) rule.component?.(context);
+  // One walk, not two, when a rule wants text expression tags:
+  // tracking attribute depth here, so no second pass over the
+  // fragment, and inside an attribute a tag renders into the
+  // attribute, not the text.
+  const wantsTags = contexts.some(
+    ({ rule }) => rule.expressionTag !== undefined,
+  );
+  let inAttribute = 0;
   walk(
     emitted.ast.fragment,
     {
       enter(node) {
+        if (wantsTags && IN_ATTRIBUTE.has(node.type)) inAttribute++;
         if (
           node.type === "RegularElement" ||
           node.type === "SvelteElement" ||
@@ -672,7 +1035,17 @@ export function lintTemplate(
         } else if (node.type === "DebugTag") {
           for (const { rule, context } of contexts)
             rule.debugTag?.(node, context);
+        } else if (
+          wantsTags &&
+          inAttribute === 0 &&
+          node.type === "ExpressionTag"
+        ) {
+          for (const { rule, context } of contexts)
+            rule.expressionTag?.(node, context);
         }
+      },
+      leave(node) {
+        if (wantsTags && IN_ATTRIBUTE.has(node.type)) inAttribute--;
       },
     },
     markupVisitorKeys,
