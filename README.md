@@ -144,6 +144,10 @@ files = ["src/**/*.svelte"]
 rules = { "svelte/require-each-key" = "error" }
 ```
 
+The template rules honor `eslint-disable` comments too,
+`//` in a script and `<!-- ... -->` in markup,
+naming the rule or silencing every rule until an `eslint-enable`.
+
 | Rule                                       | Default | Reports                                                                                                                                              |
 | :----------------------------------------- | :------ | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `svelte/no-effect-self-update` | warn | A write to a `$state` in an `$effect` that also reads it, outside `untrack`, so the effect runs again after each write, until Svelte stops it with `effect_update_depth_exceeded`. A write whose branch resets the state its guard reads is left out |

@@ -11,8 +11,9 @@ import {
   tableOf,
   templateConfig,
 } from "./config.ts";
-import type { Diagnostic } from "./diagnostic.ts";
+import { type Diagnostic, lineStarts, position } from "./diagnostic.ts";
 import type { Component } from "./script-rules.ts";
+import { isSuppressed, parseSuppressions } from "./suppress.ts";
 import { templateRules } from "./template-rules.ts";
 
 // Batches to analyze and lint in turn: each bun lint process costs about
@@ -296,7 +297,13 @@ export async function lint(
   }
   options.onTemplate?.(
     analyses.flatMap((a) =>
-      collect(a, severities.get(a.file) ?? {}, [], a.compiler ?? []),
+      collect(
+        a,
+        severities.get(a.file) ?? {},
+        [],
+        a.compiler ?? [],
+        sources.get(a.file) ?? "",
+      ),
     ),
     analyses.map((a) => a.file),
     sources,
@@ -312,6 +319,7 @@ export async function lint(
       severities.get(analyzed.file) ?? {},
       scripts.get(analyzed.file) ?? [],
       analyzed.compiler ?? [],
+      sources.get(analyzed.file) ?? "",
     );
     cache[analyzed.file] = {
       ...(meta.get(analyzed.file) ?? { hash: "", size: -1, mtime: -1 }),
@@ -364,12 +372,25 @@ function collect(
   rules: Record<string, Severity>,
   scripts: Diagnostic[],
   compiler: CompilerWarning[],
+  source: string,
 ): Diagnostic[] {
   if (analysis.syntax) return [analysis.syntax];
   const found: Diagnostic[] = [...scripts];
+  // Parsing the comments costs a scan, so only a source that names a
+  // directive pays it; without one nothing is suppressed.
+  const suppressions = source.includes("eslint-disable")
+    ? parseSuppressions(source)
+    : [];
+  const starts = suppressions.length > 0 ? lineStarts(source) : undefined;
   for (const d of analysis.template) {
     const level = rules[d.rule ?? ""] ?? "off";
-    if (level !== "off") found.push({ ...d, severity: level });
+    if (level === "off") continue;
+    if (
+      starts &&
+      isSuppressed(suppressions, position(starts, d.start).line, d.rule)
+    )
+      continue;
+    found.push({ ...d, severity: level });
   }
   for (const [rule, warnings] of [
     ["svelte/a11y", analysis.a11y],
