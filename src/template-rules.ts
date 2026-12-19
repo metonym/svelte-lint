@@ -29,6 +29,7 @@ interface TemplateRule {
   debugTag?(tag: AST.DebugTag, context: Context): void;
   /** Expression tags in text content, never in attributes. */
   expressionTag?(tag: AST.ExpressionTag, context: Context): void;
+  ifBlock?(block: AST.IfBlock, context: Context): void;
   /** Called once per component, for a rule that reads its script. */
   component?(context: Context): void;
 }
@@ -966,6 +967,74 @@ export const templateRules: Record<string, TemplateRule> = {
         );
     },
   },
+  "svelte/no-dupe-if-branches": {
+    description:
+      "Don't render the same thing in both branches of an `{#if}`: the condition decides nothing.",
+    check() {},
+    ifBlock(block, context) {
+      if (!block.alternate) return;
+      if (
+        block.consequent.nodes.length === 0 ||
+        block.consequent.nodes.length !== block.alternate.nodes.length
+      )
+        return;
+      if (shape(block.consequent.nodes) !== shape(block.alternate.nodes))
+        return;
+      const first = block.alternate.nodes[0];
+      const last = block.alternate.nodes[block.alternate.nodes.length - 1];
+      if (!first || !last) return;
+      context.report(
+        { start: first.start, end: last.end },
+        "Both branches render the same thing, so this condition decides nothing.",
+        undefined,
+        "Render it once, outside the `{#if}`, or make the branches differ.",
+      );
+    },
+  },
+  "svelte/no-reactive-literals": {
+    description:
+      "Don't assign a literal in a reactive declaration: it runs once and never changes.",
+    level: "warn",
+    check() {},
+    component(context) {
+      if (context.emitted.runes || !context.source.includes("$:")) return;
+      const instance = context.emitted.ast.instance;
+      if (!instance) return;
+      for (const stmt of instance.content.body) {
+        if (stmt.type !== "LabeledStatement" || stmt.label.name !== "$")
+          continue;
+        const { body } = stmt;
+        if (body.type !== "ExpressionStatement") continue;
+        const { expression } = body;
+        if (
+          expression.type !== "AssignmentExpression" ||
+          expression.right.type !== "Literal"
+        )
+          continue;
+        context.report(
+          expression,
+          "This reactive declaration assigns a literal, so it runs once and never updates.",
+          undefined,
+          "Declare the variable with `let` instead.",
+        );
+      }
+    },
+  },
+  "svelte/no-index-key": {
+    description: "Don't key an `{#each}` block by its index: it moves nothing.",
+    level: "warn",
+    check() {},
+    each(block, context) {
+      if (!block.key || block.key.type !== "Identifier" || !block.index) return;
+      if (block.key.name !== block.index) return;
+      context.report(
+        block.key,
+        "Keying by the index is the same as no key: Svelte patches rows in place either way.",
+        undefined,
+        "Key by a stable id from the item, as in `(item.id)`, or drop the key.",
+      );
+    },
+  },
   // Its problems come from analyze.ts, which compares the warnings a
   // component gives with and without its `svelte-ignore` comments.
   "svelte/no-unused-svelte-ignore": {
@@ -1035,6 +1104,9 @@ export function lintTemplate(
         } else if (node.type === "DebugTag") {
           for (const { rule, context } of contexts)
             rule.debugTag?.(node, context);
+        } else if (node.type === "IfBlock") {
+          for (const { rule, context } of contexts)
+            rule.ifBlock?.(node, context);
         } else if (
           wantsTags &&
           inAttribute === 0 &&

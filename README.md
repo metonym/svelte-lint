@@ -166,6 +166,9 @@ rules = { "svelte/require-each-key" = "error" }
 | `svelte/no-object-in-text-mustaches`       | error   | An object rendered as text, which prints `[object Object]`: an object literal, a variable an object initializes, or a `$state` object. Objects in attributes and spreads are left out |
 | `svelte/no-dom-manipulating`               | warn    | A write or mutating call on a `bind:this` element from script (`innerHTML`, `style.x`, `classList.add`, …), which fights the rendering Svelte owns     |
 | `svelte/no-dupe-style-properties`          | error   | A CSS property set twice in one `<style>` block or `style` attribute, so the earlier value never applies. Consecutive fallback pairs are left out        |
+| `svelte/no-dupe-if-branches`               | error   | Both branches of an `{#if}` rendering the same thing, so the condition decides nothing                                                                   |
+| `svelte/no-reactive-literals`              | warn    | A reactive declaration assigning a literal, which runs once and never updates                                                                           |
+| `svelte/no-index-key`                      | warn    | An `{#each}` block keyed by its index, which is the same as no key                                                                                      |
 
 A severity is `"error"`, `"warn"` or `"off"`.
 `<!-- svelte-ignore code -->` silences a compiler warning as it does in
