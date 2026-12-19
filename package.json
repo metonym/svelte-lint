@@ -22,7 +22,7 @@
     "svelte-lint": "cli.js"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.5.0"
   },
   "sideEffects": false,
   "devDependencies": {
