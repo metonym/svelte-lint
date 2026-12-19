@@ -184,7 +184,7 @@ async function collectReport(
   if (!existsSync(report)) {
     throw new SvelteLintError(
       "SL_BUN_LINT_FAILED",
-      `bun lint didn't write a report: svelte-lint needs a Bun with \`bun lint\`, 1.4.5 or a canary build, and runs ${process.execPath} (${Bun.version}).\n${stderr}`,
+      `bun lint didn't write a report: svelte-lint needs a Bun with \`bun lint\`, 1.5.0 or later, and runs ${process.execPath} (${Bun.version}).\n${stderr}`,
     );
   }
   const parsed: unknown = JSON.parse(readFileSync(report, "utf8"));
