@@ -300,8 +300,13 @@ function unusedIgnores(
   );
   if (comments.length === 0) return [];
 
-  const clone = structuredClone(emitted.ast);
-  stripComments(clone);
+  // Only the fragment is cloned, and only its comments stripped: the
+  // scripts and style are read-only to the warnings port.
+  const clone = {
+    ...emitted.ast,
+    fragment: structuredClone(emitted.ast.fragment),
+  };
+  stripComments(clone.fragment);
   const every = portedWarnings(clone, {
     source,
     filename: file,

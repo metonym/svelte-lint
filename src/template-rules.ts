@@ -115,6 +115,11 @@ function duplicateDirectives(
   type: "OnDirective" | "UseDirective",
   prefix: "on" | "use",
 ): void {
+  // Fewer than two of these directives cannot duplicate: most
+  // elements have none, so count before allocating groups or shapes.
+  let count = 0;
+  for (const attr of element.attributes) if (attr.type === type) count++;
+  if (count < 2) return;
   const groups = new Map<
     string,
     { start: number; end: number; name: string }[]
@@ -476,6 +481,13 @@ export const templateRules: Record<string, TemplateRule> = {
         context.emitted.ast.instance,
       ]) {
         if (!script) continue;
+        // A script that never names the rune cannot call it; an
+        // escaped `$` still counts as naming it.
+        const text = context.source.slice(
+          script.content.start,
+          script.content.end,
+        );
+        if (!/(?:\$|\\u(?:0024|\{24\}))inspect\b/u.test(text)) continue;
         // A binding named `$inspect` would be the app's, not the rune.
         const scope =
           script === context.emitted.ast.module
@@ -547,6 +559,8 @@ export const templateRules: Record<string, TemplateRule> = {
     description: "Remove an `{:else if}` a previous condition already covers.",
     check() {},
     component(context) {
+      // No `{#if}` in the source means no IfBlock to walk for.
+      if (!context.source.includes("{#if")) return;
       const claimed = new Set<AST.IfBlock>();
       walk(
         context.emitted.ast.fragment,
