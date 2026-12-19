@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import type { Analysis, CompilerWarning, Job } from "./analyze.ts";
 import { mapLimit } from "./bounded.ts";
@@ -38,6 +38,31 @@ const DEFAULT_RULES: Record<string, Severity> = {
   // Warnings, as Svelte reports them.
   "svelte/compiler": "warn",
 };
+
+// `resolve()` arrived in SvelteKit 2.26, so the rule that asks for it is
+// on only where that SvelteKit is installed, from `root` up as Bun
+// resolves it. A plain Svelte app's links have no base path to add.
+const KIT_RULE = "svelte/no-navigation-without-resolve";
+
+function readKitVersion(root: string): string | undefined {
+  for (let dir = root; ; dir = dirname(dir)) {
+    const manifest = join(dir, "node_modules/@sveltejs/kit/package.json");
+    if (existsSync(manifest)) {
+      const parsed: unknown = JSON.parse(readFileSync(manifest, "utf8"));
+      const version: unknown =
+        typeof parsed === "object" && parsed !== null
+          ? Reflect.get(parsed, "version")
+          : undefined;
+      return typeof version === "string" ? version : undefined;
+    }
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+export function kitHasResolve(version: string | undefined): boolean {
+  const [major = 0, minor = 0] = (version ?? "").split(".").map(Number);
+  return major > 2 || (major === 2 && minor >= 26);
+}
 
 interface LintResult {
   diagnostics: Diagnostic[];
@@ -86,11 +111,18 @@ export function openSession(
     options.rules ?? [],
     Object.keys(DEFAULT_RULES),
   );
-  // The rules a run sets change its problems, so they're part of the key.
-  const key = cacheKey([bunfigText, ...(options.rules ?? [])].join("\0"));
+  const kit = kitHasResolve(readKitVersion(root));
+  const defaults: Record<string, Severity> = kit
+    ? DEFAULT_RULES
+    : { ...DEFAULT_RULES, [KIT_RULE]: "off" };
+  // The rules a run sets change its problems, so they're part of the key,
+  // as is whether the SvelteKit rule is on by default.
+  const key = cacheKey(
+    [bunfigText, ...(options.rules ?? []), kit ? "kit" : ""].join("\0"),
+  );
   return {
     bunfig,
-    config: { ...templateConfig(bunfig, DEFAULT_RULES), forced: template },
+    config: { ...templateConfig(bunfig, defaults), forced: template },
     scriptRules: script,
     key,
     cache: options.cache ? loadCache(root, key) : {},
