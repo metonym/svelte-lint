@@ -195,11 +195,20 @@ const CODE_PREFIXES = [
   ),
 ];
 
-// Warnings `parse` records on its AST, which a copy of the AST loses:
-// a code naming one of these can't be told from unused here.
-const RECORDED = new Set([
+// Codes that can't be told from unused here: `parse` records the first
+// two on its AST, which a copy of the AST loses, and Svelte gives the
+// rest in the browser or on the server.
+const UNTRACKED = new Set([
   "element_implicitly_closed",
   "svelte_element_invalid_this",
+  "await_reactivity_loss",
+  "await_waterfall",
+  "binding_property_non_reactive",
+  "hydration_attribute_changed",
+  "hydration_html_changed",
+  "ownership_invalid_binding",
+  "ownership_invalid_mutation",
+  "state_snapshot_uncloneable",
 ]);
 
 interface IgnoreToken {
@@ -332,7 +341,7 @@ function unusedIgnores(
   for (const comment of comments) {
     for (const token of comment.tokens) {
       if (token.used) continue;
-      if ([...RECORDED].some((code) => matchesCode(token.text, code, runes)))
+      if ([...UNTRACKED].some((code) => matchesCode(token.text, code, runes)))
         continue;
       if (runes) {
         if (!token.text.includes("_")) continue;
