@@ -5,6 +5,8 @@ import type { Analysis, CompilerWarning, Job } from "./analyze.ts";
 import { mapLimit } from "./bounded.ts";
 import { cacheKey, type Entry, hash, loadCache, saveCache } from "./cache.ts";
 import {
+  codeSeverity,
+  COMPILER_CODES,
   rulesFor,
   type Severity,
   splitRules,
@@ -15,6 +17,9 @@ import { type Diagnostic, lineStarts, position } from "./diagnostic.ts";
 import type { Component } from "./script-rules.ts";
 import { isSuppressed, parseSuppressions } from "./suppress.ts";
 import { templateRules } from "./template-rules.ts";
+
+// The compiler warnings `svelte/compiler` sets, without the a11y ones.
+const OTHER_CODES = COMPILER_CODES.filter((code) => !code.startsWith("a11y_"));
 
 // Batches to analyze and lint in turn: each bun lint process costs about
 // 35 ms to start, so a few, and none below a couple hundred components.
@@ -243,7 +248,7 @@ export async function lint(
       source: source ?? "",
       // Unused-ignore compares against every warning, on or off.
       compiler:
-        rules["svelte/compiler"] !== "off" ||
+        OTHER_CODES.some((code) => codeSeverity(rules, code) !== "off") ||
         rules["svelte/no-unused-svelte-ignore"] !== "off",
     });
   }
@@ -392,13 +397,10 @@ function collect(
       continue;
     found.push({ ...d, severity: level });
   }
-  for (const [rule, warnings] of [
-    ["svelte/a11y", analysis.a11y],
-    ["svelte/compiler", compiler],
-  ] as const) {
-    const level = rules[rule] ?? "off";
-    if (level === "off") continue;
+  for (const warnings of [analysis.a11y, compiler]) {
     for (const warning of warnings) {
+      const level = codeSeverity(rules, warning.code);
+      if (level === "off") continue;
       found.push({
         file: analysis.file,
         rule: `svelte/${warning.code}`,

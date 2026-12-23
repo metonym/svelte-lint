@@ -144,6 +144,19 @@ files = ["src/**/*.svelte"]
 rules = { "svelte/require-each-key" = "error" }
 ```
 
+A compiler warning takes a severity of its own,
+by the name svelte-lint prints, over the one of its group
+(`svelte/a11y` or `svelte/compiler`).
+A Svelte 4 codebase that isn't moving to runes yet can keep the other
+warnings and turn off the deprecations it has:
+
+```toml
+[svelte-lint.rules]
+"svelte/legacy_mode_deprecated" = "off"
+"svelte/event_directive_deprecated" = "off"
+"svelte/slot_element_deprecated" = "off"
+```
+
 The template rules honor `eslint-disable` comments too,
 `//` in a script and `<!-- ... -->` in markup,
 naming the rule or silencing every rule until an `eslint-enable`.

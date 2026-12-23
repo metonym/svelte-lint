@@ -3,6 +3,7 @@ import { a11yWarnings } from "svelte-ast/a11y";
 import { markupVisitorKeys, walk } from "svelte-ast/walk";
 import { compilerWarnings as portedWarnings } from "svelte-ast/warnings";
 
+import { COMPILER_CODES } from "./config.ts";
 import type { Diagnostic } from "./diagnostic.ts";
 import { emit, type Facts, facts, type Segment } from "./emit.ts";
 import { lintTemplate, templateRules } from "./template-rules.ts";
@@ -186,42 +187,12 @@ const RENAMED: Record<string, string> = {
   "unused-export-let": "export_let_unused",
 };
 
-// Every warning code Svelte 5 warns with starts with one of these, so a
-// legacy comment's other words are prose, not codes.
+// A legacy comment's other words are prose, so a word counts as a code
+// only when it starts as one of Svelte 5's does.
 const CODE_PREFIXES = [
-  "a11y_",
-  "action_",
-  "attribute_",
-  "await_",
-  "bidirectional_",
-  "bind_",
-  "binding_",
-  "block_",
-  "class_",
-  "component_",
-  "const_",
-  "css_",
-  "custom_",
-  "debug_",
-  "element_",
-  "event_",
-  "export_",
-  "hydration_",
-  "legacy_",
-  "let_",
-  "node_",
-  "non_",
-  "options_",
-  "ownership_",
-  "perf_",
-  "reactive_",
-  "script_",
-  "slot_",
-  "slots_",
-  "state_",
-  "store_",
-  "svelte_",
-  "unknown_",
+  ...new Set(
+    COMPILER_CODES.map((code) => code.slice(0, code.indexOf("_") + 1)),
+  ),
 ];
 
 // Warnings `parse` records on its AST, which a copy of the AST loses:
