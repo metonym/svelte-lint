@@ -196,6 +196,9 @@ const BROWSER_GLOBALS = new Set([
   "IntersectionObserver",
 ]);
 
+const EQUALS: ReadonlySet<string> = new Set(["===", "=="]);
+const DIFFERS: ReadonlySet<string> = new Set(["!==", "!="]);
+
 // Top level only, since a function can wait for the browser while a
 // script's top level cannot: it runs when a server renders the
 // component, where these names are undefined.
@@ -223,14 +226,23 @@ function topLevelBrowserGlobals(
     },
   });
 
-  const guardsOf = (test: AST.SvelteNode): Set<string> => {
+  const guardsOf = (test: AST.SvelteNode, holds: boolean): Set<string> => {
     if (test.type === "Identifier" && browserLocals.has(test.name))
-      return new Set(BROWSER_GLOBALS);
-    if (test.type === "LogicalExpression" && test.operator === "&&")
-      return new Set([...guardsOf(test.left), ...guardsOf(test.right)]);
+      return new Set(holds ? BROWSER_GLOBALS : []);
+    if (test.type === "UnaryExpression" && test.operator === "!")
+      return guardsOf(test.argument, !holds);
+    // Both sides are known only of a true `&&` and a false `||`.
+    if (
+      test.type === "LogicalExpression" &&
+      test.operator === (holds ? "&&" : "||")
+    )
+      return new Set([
+        ...guardsOf(test.left, holds),
+        ...guardsOf(test.right, holds),
+      ]);
     if (
       test.type === "BinaryExpression" &&
-      (test.operator === "!==" || test.operator === "!=")
+      (holds ? DIFFERS : EQUALS).has(test.operator)
     ) {
       for (const [side, other] of [
         [test.left, test.right],
@@ -252,6 +264,13 @@ function topLevelBrowserGlobals(
     }
     return new Set();
   };
+
+  const visitWhen = (
+    node: AST.SvelteNode,
+    guarded: ReadonlySet<string>,
+    test: AST.SvelteNode,
+    holds: boolean,
+  ) => visit(node, new Set([...guarded, ...guardsOf(test, holds)]));
 
   const visit = (node: AST.SvelteNode, guarded: ReadonlySet<string>): void => {
     if (
@@ -284,14 +303,15 @@ function topLevelBrowserGlobals(
       visit(node.argument, guarded);
       return;
     }
-    if (node.type === "IfStatement") {
+    if (node.type === "IfStatement" || node.type === "ConditionalExpression") {
       visit(node.test, guarded);
-      const extra = guardsOf(node.test);
-      visit(
-        node.consequent,
-        extra.size > 0 ? new Set([...guarded, ...extra]) : guarded,
-      );
-      if (node.alternate) visit(node.alternate, guarded);
+      visitWhen(node.consequent, guarded, node.test, true);
+      if (node.alternate) visitWhen(node.alternate, guarded, node.test, false);
+      return;
+    }
+    if (node.type === "LogicalExpression" && node.operator !== "??") {
+      visit(node.left, guarded);
+      visitWhen(node.right, guarded, node.left, node.operator === "&&");
       return;
     }
     if (node.type === "MemberExpression") {
