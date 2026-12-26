@@ -28,6 +28,10 @@ const MUTATORS = new Set([
   "delete",
   "clear",
 ]);
+// `$state` makes a proxy of a plain array or object only, so a change
+// inside a `Set` or a class's instance isn't a write; svelte/reactivity's
+// `SvelteSet` and the like track their own.
+const TRACKED_CLASS = /^(?:Array|Object|Svelte\w+)$/;
 
 const FUNCTIONS = new Set([
   "ArrowFunctionExpression",
@@ -142,6 +146,18 @@ function effectsIn(program: AST.SvelteNode, scopes: Scopes): Effect[] {
   return effects;
 }
 
+function tracksCalls(binding: Binding): boolean {
+  if (binding.rune === "$state.raw") return false;
+  const { initial } = binding;
+  const value =
+    initial?.type === "CallExpression" ? initial.arguments[0] : undefined;
+  return (
+    value?.type !== "NewExpression" ||
+    (value.callee.type === "Identifier" &&
+      TRACKED_CLASS.test(value.callee.name))
+  );
+}
+
 // What an effect reads and writes of each state, counting only what runs
 // with it.
 interface Uses {
@@ -158,12 +174,17 @@ function usesIn(effect: Effect, binding: Binding): Uses {
       r.node.start < end &&
       !within(effect.deferred, r.node.start),
   );
-  const mutatedAt = new Set(effect.mutatingCalls.get(binding.name) ?? []);
+  const mutatedAt = new Set(
+    tracksCalls(binding) ? effect.mutatingCalls.get(binding.name) : [],
+  );
   return {
     binding,
     reads: live.filter((r) => r.reads).map((r) => r.node.start),
     writes: live.filter(
-      (r) => r.writes || r.mutates || mutatedAt.has(r.node.start),
+      (r) =>
+        r.writes ||
+        (r.mutates && binding.rune !== "$state.raw") ||
+        mutatedAt.has(r.node.start),
     ),
   };
 }
