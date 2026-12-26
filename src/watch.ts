@@ -2,7 +2,7 @@ import { existsSync, watch as watchFiles } from "node:fs";
 import { join } from "node:path";
 
 import type { Diagnostic } from "./diagnostic.ts";
-import { filterComponents, gitIgnored } from "./files.ts";
+import { filterComponents, gitIgnored, listComponents } from "./files.ts";
 import {
   isScriptProblem,
   lint,
@@ -150,8 +150,15 @@ export async function watchComponents(
 
   const lintAll = async () => {
     session = openSession(root, lintOptions);
+    // Listed again, since `ignorePatterns` may have changed, and
+    // components come and gone with it, as on a checkout.
+    const listed = (await listComponents(root)).filter(inScope);
+    const present = filterComponents(root, [...files, ...listed]);
+    files.clear();
+    for (const file of present) files.add(file);
     byFile.clear();
-    await run([...files], "config");
+    sources.clear();
+    await run(present, "config");
   };
 
   const lintChanged = async (changed: string[]) => {
