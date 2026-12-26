@@ -354,20 +354,25 @@ function topLevelBrowserGlobals(
   visit(program, new Set());
 }
 
+function withoutAssertions(node: AST.SvelteNode): AST.SvelteNode {
+  let current = node;
+  while (
+    current.type === "TSAsExpression" ||
+    current.type === "TSSatisfiesExpression" ||
+    current.type === "TSNonNullExpression" ||
+    current.type === "TSInstantiationExpression"
+  )
+    current = current.expression;
+  return current;
+}
+
 // Only the forms that must be objects: a call may return a
 // string, and a variable may be reassigned one later on.
 function rendersAsObject(
   node: AST.SvelteNode,
   scopes: Context["emitted"]["scopes"],
 ): boolean {
-  let expr: AST.SvelteNode = node;
-  while (
-    expr.type === "TSAsExpression" ||
-    expr.type === "TSSatisfiesExpression" ||
-    expr.type === "TSNonNullExpression" ||
-    expr.type === "TSInstantiationExpression"
-  )
-    expr = expr.expression;
+  const expr = withoutAssertions(node);
   if (expr.type === "ObjectExpression") return true;
   if (expr.type !== "Identifier") return false;
   const binding = scopes.bindingOf(expr);
@@ -429,23 +434,9 @@ function rootBinding(
   node: AST.SvelteNode,
   scopes: Context["emitted"]["scopes"],
 ): Binding | null {
-  let current: AST.SvelteNode = node;
-  for (;;) {
-    if (current.type === "MemberExpression") {
-      current = current.object;
-      continue;
-    }
-    if (
-      current.type === "TSAsExpression" ||
-      current.type === "TSSatisfiesExpression" ||
-      current.type === "TSNonNullExpression" ||
-      current.type === "TSInstantiationExpression"
-    ) {
-      current = current.expression;
-      continue;
-    }
-    break;
-  }
+  let current = withoutAssertions(node);
+  while (current.type === "MemberExpression")
+    current = withoutAssertions(current.object);
   return current.type === "Identifier" ? scopes.bindingOf(current) : null;
 }
 
@@ -892,7 +883,7 @@ export const templateRules: Record<string, TemplateRule> = {
               const viaStyle = memberName(node.left.object) === "style";
               if (
                 viaStyle ||
-                (node.left.object.type === "Identifier" &&
+                (withoutAssertions(node.left.object).type === "Identifier" &&
                   written !== undefined &&
                   DOM_WRITES.has(written))
               )
