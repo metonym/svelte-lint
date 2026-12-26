@@ -120,7 +120,11 @@ export interface WatchUpdate {
   reason: "start" | "change" | "config";
   /** The components this update is about. */
   changed: string[];
-  /** Every watched component's problems. */
+  /**
+   * Every watched component's problems. A run that fails, as on a
+   * `bunfig.toml` that doesn't parse, adds an error in `bunfig.toml`, and
+   * the next change lints everything again.
+   */
   diagnostics: Diagnostic[];
   /** How many components are watched. */
   files: number;

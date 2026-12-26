@@ -242,6 +242,8 @@ severity, message, lines and columns, offsets, fix and suggestions.
 `watch` calls `onUpdate` with every watched component's problems:
 first with the template and a11y problems of what changed,
 then with `bun lint`'s.
+A `bunfig.toml` saved with a mistake in it is a problem in that file,
+and the watch goes on.
 
 ## How it works
 

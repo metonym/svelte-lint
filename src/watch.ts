@@ -21,7 +21,7 @@ interface Update {
   stage: "template" | "done" | "removed";
   /** The components this update is about, relative to the root. */
   changed: string[];
-  /** Every component's problems. */
+  /** Every component's problems, and why the last run failed, if it did. */
   diagnostics: Diagnostic[];
   /** The sources of the components with problems. */
   sources: Map<string, string>;
@@ -46,6 +46,7 @@ interface WatchOptions {
   onUpdate: (update: Update) => void;
 }
 
+const CONFIG_FILE = "bunfig.toml";
 // Editors save in bursts (a temporary file, a rename, the file), so
 // changes within this long are linted together.
 const DEBOUNCE_MS = 20;
@@ -127,45 +128,76 @@ export async function watchComponents(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running: Promise<void> = Promise.resolve();
   let configChanged = false;
+  // Whether the last run failed, so the next one lints everything again.
+  let failed = false;
+
+  // Shown as `bunfig.toml`'s, since what stops a run once one has worked
+  // is a config that doesn't parse or that `bun lint` refuses.
+  const fail = (error: unknown, started: number, reason: Update["reason"]) => {
+    byFile.set(CONFIG_FILE, [
+      {
+        file: CONFIG_FILE,
+        rule: null,
+        severity: "error",
+        message: error instanceof Error ? error.message : String(error),
+        // Bun says which line only in the message, if at all.
+        start: 0,
+        end: 0,
+      },
+    ]);
+    emit("done", [], started, reason);
+  };
+
+  const lintAll = async () => {
+    session = openSession(root, lintOptions);
+    byFile.clear();
+    await run([...files], "config");
+  };
+
+  const lintChanged = async (changed: string[]) => {
+    const gone = changed.filter((file) => !existsSync(join(root, file)));
+    for (const file of gone) {
+      files.delete(file);
+      byFile.delete(file);
+      sources.delete(file);
+      delete session.cache[file];
+    }
+    // The first run's list leaves out what git ignores, so a new
+    // component, such as one a build writes, has to as well.
+    const found = filterComponents(root, changed);
+    const ignored = await gitIgnored(
+      root,
+      found.filter((file) => !files.has(file)),
+    );
+    const present = found.filter((file) => !ignored.has(file));
+    for (const file of present) files.add(file);
+    if (present.length > 0) await run(present, "change");
+    else if (gone.length > 0)
+      emit("removed", gone, performance.now(), "change");
+  };
 
   const flush = () => {
     const changed = [...pending];
-    const reload = configChanged;
+    const edited = configChanged;
     pending = new Set();
     configChanged = false;
     running = running.then(async () => {
-      if (reload) {
-        session = openSession(root, lintOptions);
-        byFile.clear();
-        await run([...files], "config");
-        return;
+      const started = performance.now();
+      const reload = edited || failed;
+      try {
+        await (reload ? lintAll() : lintChanged(changed));
+        failed = false;
+      } catch (error) {
+        failed = true;
+        fail(error, started, reload ? "config" : "change");
       }
-      const gone = changed.filter((file) => !existsSync(join(root, file)));
-      for (const file of gone) {
-        files.delete(file);
-        byFile.delete(file);
-        sources.delete(file);
-        delete session.cache[file];
-      }
-      // The first run's list leaves out what git ignores, so a new
-      // component, such as one a build writes, has to as well.
-      const found = filterComponents(root, changed);
-      const ignored = await gitIgnored(
-        root,
-        found.filter((file) => !files.has(file)),
-      );
-      const present = found.filter((file) => !ignored.has(file));
-      for (const file of present) files.add(file);
-      if (present.length > 0) await run(present, "change");
-      else if (gone.length > 0)
-        emit("removed", gone, performance.now(), "change");
     });
   };
 
   const watcher = watchFiles(root, { recursive: true }, (_event, name) => {
     if (!name) return;
     const file = name.toString().replaceAll("\\", "/");
-    if (file === "bunfig.toml") configChanged = true;
+    if (file === CONFIG_FILE) configChanged = true;
     else if (file.endsWith(".svelte") && !SKIPPED.test(file) && inScope(file))
       pending.add(file);
     else return;
