@@ -25,8 +25,9 @@ interface NavigationIssue {
 
 interface Context {
   scopes: Scopes;
-  source: string;
   imports: Map<string, { source: string; imported: string }>;
+  /** Where each name annotated `ResolvedPathname` is declared. */
+  resolved: ReadonlySet<number>;
 }
 
 // `empty` stands apart from `bad`, since `goto("", { shallow: true })`
@@ -66,6 +67,48 @@ function collectImports(programs: readonly Program[]): Context["imports"] {
     });
   }
   return imports;
+}
+
+const RESOLVED = /^:\s*ResolvedPathname\b/;
+
+// Read from patterns too, since a destructured prop's annotation is a
+// member of its pattern's type, not on its name.
+function collectResolved(
+  roots: readonly Node[],
+  source: string,
+): Context["resolved"] {
+  const resolved = new Set<number>();
+  if (!source.includes("ResolvedPathname")) return resolved;
+  const isResolved = (type: Span | null | undefined) =>
+    type != null && RESOLVED.test(source.slice(type.start, type.end));
+  for (const root of roots) {
+    walk(root, {
+      enter(node) {
+        if (node.type === "Identifier" && isResolved(node.typeAnnotation))
+          resolved.add(node.start);
+        if (node.type !== "ObjectPattern") return;
+        const type = node.typeAnnotation?.typeAnnotation;
+        if (type?.type !== "TSTypeLiteral") return;
+        const keys = new Set(
+          type.members.flatMap((member) =>
+            member.type === "TSPropertySignature" &&
+            member.key.type === "Identifier" &&
+            isResolved(member.typeAnnotation)
+              ? [member.key.name]
+              : [],
+          ),
+        );
+        for (const property of node.properties) {
+          if (property.type !== "Property") continue;
+          const { key, value } = property;
+          if (key.type !== "Identifier" || !keys.has(key.name)) continue;
+          const name = value.type === "AssignmentPattern" ? value.left : value;
+          if (name.type === "Identifier") resolved.add(name.start);
+        }
+      },
+    });
+  }
+  return resolved;
 }
 
 // Through aliases, since `const go = goto; go("/a")` navigates too.
@@ -213,13 +256,7 @@ function classifyIdentifier(
   const binding = context.scopes.bindingOf(node);
   if (!binding || seen.has(binding)) return "unknown";
   // A `ResolvedPathname` annotation says what types would: resolved.
-  // It's read from the text, since a destructured prop's annotation
-  // sits on the pattern, not the name.
-  const declared = binding.node;
-  if (declared) {
-    const near = context.source.slice(declared.start, declared.end + 64);
-    if (/: ?ResolvedPathname\b/.test(near)) return "ok";
-  }
+  if (binding.node && context.resolved.has(binding.node.start)) return "ok";
   const values = followedValues(binding);
   if (!values || values.length === 0) return "bad";
   const next = new Set(seen).add(binding);
@@ -386,8 +423,8 @@ export function navigationIssues(
   if (ast.instance?.content) programs.push(ast.instance.content);
   const context: Context = {
     scopes,
-    source,
     imports: collectImports(programs),
+    resolved: collectResolved([...programs, ast.fragment], source),
   };
   const issues: NavigationIssue[] = [];
   for (const program of programs) {
