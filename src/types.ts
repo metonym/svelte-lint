@@ -76,7 +76,8 @@ export interface LintOptions {
   typeAware?: boolean;
   /**
    * Keep each component's problems in `node_modules/.cache/svelte-lint`,
-   * and lint only the ones that changed. Default `true`.
+   * and lint only the ones that changed, unless a rule that is on reads
+   * other files. Default `true`.
    */
   cache?: boolean;
 }

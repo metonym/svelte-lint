@@ -7,6 +7,7 @@ import { cacheKey, type Entry, hash, loadCache, saveCache } from "./cache.ts";
 import {
   codeSeverity,
   COMPILER_CODES,
+  readsOtherFiles,
   rulesFor,
   type Severity,
   splitRules,
@@ -75,14 +76,6 @@ interface LintResult {
   sources: Map<string, string>;
 }
 
-/**
- * Whether a cached result has a problem from a rule that reads other
- * files, such as `import/no-cycle`, which a change elsewhere can fix.
- * Such a component is linted again each run.
- */
-const readsOtherFiles = (entry: Entry): boolean =>
-  entry.diagnostics.some((d) => d.rule?.startsWith("import/"));
-
 export const byPosition = (a: Diagnostic, b: Diagnostic): number =>
   a.file.localeCompare(b.file) || a.start - b.start;
 
@@ -97,6 +90,11 @@ export interface Session {
   /** `--rule` values for `bun lint`. */
   scriptRules: string[];
   cache: Record<string, Entry>;
+  /**
+   * Whether a rule reads other files, such as `import/no-cycle`: then a
+   * component's own text doesn't decide its problems, and none are cached.
+   */
+  crossFile: boolean;
   /** `--type-aware` / `--no-type-aware` for `bun lint`, if set. */
   typeAware?: boolean;
   /** A problem's first suggestion counts as its fix. */
@@ -141,12 +139,14 @@ export function openSession(
       `fixSuggestions=${options.fixSuggestions ?? ""}`,
     ].join("\0"),
   );
+  const crossFile = readsOtherFiles(bunfig, script, options.typeAware);
   return {
     bunfig,
     config: { ...templateConfig(bunfig, defaults), forced: template },
     scriptRules: script,
     key,
-    cache: options.cache ? loadCache(root, key) : {},
+    cache: options.cache && !crossFile ? loadCache(root, key) : {},
+    crossFile,
     ...(options.typeAware !== undefined && {
       typeAware: options.typeAware,
     }),
@@ -212,7 +212,7 @@ export async function lint(
     const cached = cache[file];
     return (
       cached != null &&
-      !readsOtherFiles(cached) &&
+      !session.crossFile &&
       cached.size === stat.size &&
       cached.mtime === stat.mtimeMs
     );
@@ -235,7 +235,7 @@ export async function lint(
     const sourceHash = hash(source ?? "");
     meta.set(file, { hash: sourceHash, size, mtime });
     // Touched, as by a checkout, but the same.
-    if (cached?.hash === sourceHash && !readsOtherFiles(cached)) {
+    if (cached?.hash === sourceHash && !session.crossFile) {
       cache[file] = { ...cached, size, mtime };
       changed = true;
       diagnostics.push(...cached.diagnostics);
@@ -332,7 +332,7 @@ export async function lint(
     };
     diagnostics.push(...found);
   }
-  if (options.cache && (jobs.length > 0 || changed)) {
+  if (options.cache && !session.crossFile && (jobs.length > 0 || changed)) {
     // Drop components that are gone; watch mode drops them as they go.
     if (!options.session) {
       for (const file of Object.keys(cache)) {

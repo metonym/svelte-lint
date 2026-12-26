@@ -271,8 +271,9 @@ last run isn't read; one whose content hasn't changed isn't parsed
 or linted.
 Results are kept in `node_modules/.cache/svelte-lint`,
 keyed by svelte-lint's version, `bunfig.toml` and Bun.
-A component with a problem from an `import/` rule is linted every run,
-since a change to another file can fix it.
+With an `import/` rule, a type-aware rule or a category on,
+every component is linted every run,
+since a change to another file can add or fix a problem.
 In CI, restore that folder between runs.
 
 ## Limitations

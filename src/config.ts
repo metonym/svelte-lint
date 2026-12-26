@@ -251,6 +251,110 @@ export function codeSeverity(
   return rules[`svelte/${code}`] ?? rules[group] ?? "off";
 }
 
+// The typescript-eslint rules that need types. A new one of Bun's is
+// added by hand, and a test fails until it is.
+export const TYPE_AWARE_RULES: ReadonlySet<string> = new Set([
+  "await-thenable",
+  "consistent-return",
+  "consistent-type-exports",
+  "dot-notation",
+  "no-array-delete",
+  "no-base-to-string",
+  "no-confusing-void-expression",
+  "no-deprecated",
+  "no-duplicate-type-constituents",
+  "no-floating-promises",
+  "no-for-in-array",
+  "no-generated-empty-object-type",
+  "no-implied-eval",
+  "no-meaningless-void-operator",
+  "no-misused-promises",
+  "no-misused-spread",
+  "no-mixed-enums",
+  "no-redundant-type-constituents",
+  "no-unnecessary-boolean-literal-compare",
+  "no-unnecessary-condition",
+  "no-unnecessary-qualifier",
+  "no-unnecessary-template-expression",
+  "no-unnecessary-type-arguments",
+  "no-unnecessary-type-assertion",
+  "no-unnecessary-type-conversion",
+  "no-unnecessary-type-parameters",
+  "no-unsafe-argument",
+  "no-unsafe-assignment",
+  "no-unsafe-call",
+  "no-unsafe-enum-assignment",
+  "no-unsafe-enum-comparison",
+  "no-unsafe-member-access",
+  "no-unsafe-return",
+  "no-unsafe-type-assertion",
+  "no-unsafe-unary-minus",
+  "no-useless-default-assignment",
+  "non-nullable-type-assertion-style",
+  "only-throw-error",
+  "prefer-destructuring",
+  "prefer-find",
+  "prefer-includes",
+  "prefer-nullish-coalescing",
+  "prefer-optional-chain",
+  "prefer-promise-reject-errors",
+  "prefer-readonly",
+  "prefer-readonly-parameter-types",
+  "prefer-reduce-type-parameter",
+  "prefer-regexp-exec",
+  "prefer-return-this-type",
+  "prefer-string-starts-ends-with",
+  "promise-function-async",
+  "related-getter-setter-pairs",
+  "require-array-sort-compare",
+  "require-await",
+  "restrict-plus-operands",
+  "restrict-template-expressions",
+  "return-await",
+  "strict-boolean-expressions",
+  "strict-void-return",
+  "switch-exhaustiveness-check",
+  "unbound-method",
+  "use-unknown-in-catch-callback-variable",
+]);
+const TYPESCRIPT = /^(?:@typescript-eslint|typescript-eslint|typescript)\//;
+
+// Whether a rule `bun lint` runs reads more than the component it
+// reports on, so a change to another file can add or fix a problem: an
+// `import/` rule, one that needs types, or a category, which can hold
+// either. `forced` is `--rule`'s values.
+export function readsOtherFiles(
+  bunfig: Toml,
+  forced: readonly string[],
+  typeAware: boolean | undefined,
+): boolean {
+  const lint = tableOf(bunfig.lint);
+  if (typeAware ?? (lint.typeAware === true || lint.typeCheck === true))
+    return true;
+  if (
+    Object.values(tableOf(lint.categories)).some((v) => severity(v) !== "off")
+  )
+    return true;
+  const reads = (name: string, level: Severity) =>
+    level !== "off" &&
+    (name.startsWith("import/") ||
+      (typeAware !== false &&
+        TYPESCRIPT.test(name) &&
+        TYPE_AWARE_RULES.has(name.replace(TYPESCRIPT, ""))));
+  return (
+    [lint, ...tablesOf(lint.overrides)].some((table) =>
+      Object.entries(tableOf(table.rules)).some(([name, value]) =>
+        reads(name, severity(value)),
+      ),
+    ) ||
+    forced.some((value) => {
+      const [, name = "", setting = ""] = RULE.exec(value) ?? [];
+      const level = LEVEL.exec(setting)?.[1];
+      return reads(name, level === "off" || level === "0" ? "off" : "error");
+    })
+  );
+}
+
 const RULE = /^\s*([^:\s]+)\s*:\s*(.+?)\s*$/;
 const LEVEL = /^\[?\s*(error|warn|off|0|1|2)\b/;
 
