@@ -186,6 +186,7 @@ naming the rule or silencing every rule until an `eslint-enable`.
 | `svelte/no-dupe-if-branches`               | error   | Both branches of an `{#if}` rendering the same thing, so the condition decides nothing                                                                   |
 | `svelte/no-reactive-literals`              | warn    | A reactive declaration assigning a literal, which runs once and never updates                                                                           |
 | `svelte/no-index-key`                      | warn    | An `{#each}` block keyed by its index, which is the same as no key                                                                                      |
+| `svelte/no-hidden-reactive-inputs` | off | Outside runes mode, a prop, store or `$:` variable that a function a `$:` statement or markup expression calls reads, but the expression doesn't name, so it doesn't run again when only that input changes: `$: label = labelOf(item)` where `labelOf` reads `itemToString`. Off by default; turn it on with `warn` |
 
 A severity is `"error"`, `"warn"` or `"off"`.
 `<!-- svelte-ignore code -->` silences a compiler warning as it does in

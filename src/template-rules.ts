@@ -4,6 +4,7 @@ import { forEachChild, markupVisitorKeys, walk } from "svelte-ast/walk";
 import type { Diagnostic, Fix } from "./diagnostic.ts";
 import { effectSelfUpdates } from "./effect-rules.ts";
 import type { Emitted } from "./emit.ts";
+import { hiddenInputs } from "./hidden-inputs.ts";
 import { navigationIssues } from "./navigation-rules.ts";
 
 type Element = AST.RegularElement | AST.SvelteElement | AST.Component;
@@ -1027,6 +1028,25 @@ export const templateRules: Record<string, TemplateRule> = {
           "This reactive declaration assigns a literal, so it runs once and never updates.",
           undefined,
           "Declare the variable with `let` instead.",
+        );
+      }
+    },
+  },
+  "svelte/no-hidden-reactive-inputs": {
+    description:
+      "Name each input of a `$:` statement or markup expression in it, not only in a function it calls.",
+    level: "off",
+    check() {},
+    component(context) {
+      if (context.emitted.runes) return;
+      const { ast, scopes } = context.emitted;
+      for (const { site, names } of hiddenInputs(ast, scopes)) {
+        const list = names.map((name) => `\`${name}\``).join(", ");
+        context.report(
+          site,
+          `${list} ${names.length === 1 ? "is" : "are"} read by a function this calls, so this doesn't run again when ${names.length === 1 ? "it changes" : "they change"}.`,
+          undefined,
+          "Pass it to the function, or name it with `void`.",
         );
       }
     },
