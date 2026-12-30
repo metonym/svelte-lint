@@ -147,15 +147,20 @@ rules = { "svelte/require-each-key" = "error" }
 A compiler warning takes a severity of its own,
 by the name svelte-lint prints, over the one of its group
 (`svelte/a11y` or `svelte/compiler`).
+A `*` sets every rule and warning it matches,
+and a name in the same table wins over it.
 A Svelte 4 codebase that isn't moving to runes yet can keep the other
-warnings and turn off the deprecations it has:
+warnings and turn off the deprecations, but for one it's ready to fix:
 
 ```toml
 [svelte-lint.rules]
-"svelte/legacy_mode_deprecated" = "off"
-"svelte/event_directive_deprecated" = "off"
-"svelte/slot_element_deprecated" = "off"
+"svelte/*_deprecated" = "off"
+"svelte/script_context_deprecated" = "warn"
 ```
+
+These tables are the only place svelte-lint reads severities from:
+it doesn't load `svelte.config.js`, so a `warningFilter`
+or `onwarn` there has no effect on it.
 
 The template rules honor `eslint-disable` comments too,
 `//` in a script and `<!-- ... -->` in markup,

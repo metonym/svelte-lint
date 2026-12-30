@@ -159,7 +159,7 @@ function tablesOf(value: unknown): Toml[] {
 interface Override {
   files: string[];
   excludeFiles?: string[];
-  rules?: Record<string, unknown>;
+  rules: Record<string, Severity>;
 }
 
 /**
@@ -204,19 +204,37 @@ export function readBunfig(root: string): Toml {
     : {};
 }
 
+// Globs first, so a rule named in the same table wins over them.
+function severities(
+  table: Toml,
+  known: readonly string[],
+): Record<string, Severity> {
+  const rules: Record<string, Severity> = {};
+  const names = Object.keys(table);
+  for (const name of names.filter((n) => n.includes("*"))) {
+    const glob = new Bun.Glob(name);
+    for (const rule of known)
+      if (glob.match(rule)) rules[rule] = severity(table[name]);
+  }
+  for (const name of names)
+    if (!name.includes("*")) rules[name] = severity(table[name]);
+  return rules;
+}
+
 export function templateConfig(
   bunfig: Toml,
   defaults: Record<string, Severity>,
 ): TemplateConfig {
   const table = tableOf(bunfig["svelte-lint"]);
-  const rules = { ...defaults };
-  for (const [name, value] of Object.entries(tableOf(table.rules))) {
-    rules[name] = severity(value);
-  }
+  const known = [
+    ...Object.keys(defaults),
+    ...COMPILER_CODES.map((code) => `svelte/${code}`),
+  ];
+  const rules = { ...defaults, ...severities(tableOf(table.rules), known) };
   const overrides = tablesOf(table.overrides).map((o) => ({
     files: asArray(o.files),
     excludeFiles: asArray(o.excludeFiles),
-    rules: tableOf(o.rules),
+    rules: severities(tableOf(o.rules), known),
   }));
   return { rules, overrides, ignorePatterns: asArray(table.ignorePatterns) };
 }
@@ -236,9 +254,7 @@ export function rulesFor(
       matches(override.excludeFiles ?? [], file)
     )
       continue;
-    for (const [name, value] of Object.entries(override.rules ?? {})) {
-      rules[name] = severity(value);
-    }
+    Object.assign(rules, override.rules);
   }
   return { ...rules, ...config.forced };
 }
