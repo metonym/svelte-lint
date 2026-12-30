@@ -50,6 +50,8 @@ export interface Emitted {
   ast: AST.Root;
   scopes: Scopes;
   runes: boolean;
+  /** The declarators of the markup's `{let}` and `{const}` tags. */
+  tags: ReadonlySet<Node>;
 }
 
 /**
@@ -117,7 +119,7 @@ export function facts(emitted: Emitted): Facts {
     enter(node) {
       if (node.type !== "Identifier") return;
       const binding = scopes.bindingOf(node);
-      if (binding && MARKUP_KINDS.has(binding.kind))
+      if (binding && isMarkupName(binding, emitted.tags))
         result.markupRefs.push(node.start);
     },
   });
@@ -220,9 +222,16 @@ function isTypeScript(script: AST.Script | null): boolean {
   return false;
 }
 
-/** The markup's expressions, outermost first, in source order. */
-function markupExpressions(fragment: AST.Fragment): Spanned[] {
+/**
+ * The markup's expressions, outermost first, in source order, and the
+ * declarators of its `{let}` and `{const}` tags.
+ */
+function markupExpressions(fragment: AST.Fragment): {
+  expressions: Spanned[];
+  tags: Set<Node>;
+} {
   const found: Spanned[] = [];
+  const tags = new Set<Node>();
   const visit = (node: Node): void => {
     forEachChild(node, (value, key) => {
       if (isMarkup(value)) {
@@ -230,8 +239,9 @@ function markupExpressions(fragment: AST.Fragment): Spanned[] {
       } else if (DECLARES.has(`${node.type}.${key}`)) {
         // A pattern: its default values are rare enough to skip.
       } else if (value.type === "VariableDeclaration") {
-        // `{@const a = b}`: lint `b`.
+        // `{@const a = b}` and `{let a = b}`: lint `b`.
         for (const declarator of value.declarations) {
+          if (node.type === "DeclarationTag") tags.add(declarator);
           if (declarator.init && hasSpan(declarator.init))
             found.push(declarator.init);
         }
@@ -241,7 +251,7 @@ function markupExpressions(fragment: AST.Fragment): Spanned[] {
     });
   };
   visit(fragment);
-  return found;
+  return { expressions: found, tags };
 }
 
 const MARKUP_TYPES = new Set([
@@ -311,6 +321,13 @@ const MARKUP_KINDS = new Set([
   "await-value",
   "await-error",
 ]);
+
+type Bound = { kind: string; declaration: Node };
+
+// A `{let}` or `{const}` tag's name has the same kind as an expression's
+// own `let` or `const`, so its declarator tells them apart.
+const isMarkupName = (binding: Bound, tags: ReadonlySet<Node>): boolean =>
+  MARKUP_KINDS.has(binding.kind) || tags.has(binding.declaration);
 
 const FUNCTIONS = new Set([
   "FunctionExpression",
@@ -454,31 +471,35 @@ export function emit(
   };
 
   const segments: Segment[] = [];
-  for (const expression of markupExpressions(ast.fragment)) {
+  const { expressions, tags } = markupExpressions(ast.fragment);
+  for (const expression of expressions) {
     const local = new Map<string, string>();
+    // A `{let}` tag's name is a `let`, since a parameter that the markup
+    // writes is a `no-param-reassign` problem.
+    const lets = new Map<string, string>();
     for (const id of identifiers(expression)) {
       const binding = scopes.bindingOf(id);
-      if (binding && MARKUP_KINDS.has(binding.kind))
-        if (!local.has(binding.name))
-          local.set(binding.name, paramFor(binding));
+      if (!binding || !isMarkupName(binding, tags)) continue;
+      const names = binding.kind === "let" ? lets : local;
+      if (!names.has(binding.name)) names.set(binding.name, paramFor(binding));
     }
     // The parameters are the names the markup declares, so the
     // expression's names are bound instead of read as globals.
-    const params = [...local.values()];
-    const open =
-      params.length > 0
-        ? `__svelte(${hasAwait(expression) ? "async " : ""}(${params.join(", ")}) => (`
-        : "__svelte(";
-    code += open;
+    const wrapped = local.size > 0 || lets.size > 0;
+    const block =
+      lets.size > 0 ? `{ let ${[...lets.values()].join(", ")}; return ` : "";
+    code += wrapped
+      ? `__svelte(${hasAwait(expression) ? "async " : ""}(${[...local.values()].join(", ")}) => ${block}(`
+      : "__svelte(";
     segments.push({
       module: code.length,
       source: expression.start,
       length: expression.end - expression.start,
     });
-    code += `${source.slice(expression.start, expression.end)}${params.length > 0 ? "))" : ")"};\n`;
+    code += `${source.slice(expression.start, expression.end)}${wrapped ? `)${block && "; }"})` : ")"};\n`;
   }
 
-  return { code, typescript, scripts, segments, ast, scopes, runes };
+  return { code, typescript, scripts, segments, ast, scopes, runes, tags };
 }
 
 /**
